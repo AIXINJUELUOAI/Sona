@@ -42,5 +42,5 @@ internal data class PlaybackSnapshot(
 
 internal fun songJson(song: Song): JSONObject = JSONObject().put("id", song.id).put("name", song.title)
     .put("dt", song.duration).put("localUri", song.localUri).put("localDateAdded", song.localDateAdded)
-    .put("ar", JSONArray().put(JSONObject().put("name", song.artist)))
+    .put("ar", JSONArray((song.artists.ifEmpty { listOf(MusicArtist(0, song.artist)) }).map { JSONObject().put("id", it.id).put("name", it.name) }))
     .put("al", JSONObject().put("name", song.album).put("picUrl", song.cover))

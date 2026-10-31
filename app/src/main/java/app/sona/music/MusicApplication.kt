@@ -12,6 +12,8 @@ class MusicApplication : Application() {
         SimpleCache(File(cacheDir, "audio"), LeastRecentlyUsedCacheEvictor(256L * 1024 * 1024),
             StandaloneDatabaseProvider(this))
     }
+    internal val artistCache by lazy { ArtistCache(this) }
+    internal val quality by lazy { PlaybackQuality(this) }
     internal val output by lazy { PlaybackOutput(this) }
     internal val floatingLyrics by lazy { FloatingLyricsController(this) }
     internal val favorites by lazy { MusicFavorites(this) }

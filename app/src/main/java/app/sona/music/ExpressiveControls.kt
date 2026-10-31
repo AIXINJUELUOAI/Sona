@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 package app.sona.music
 
 import androidx.compose.animation.core.animateDpAsState
@@ -15,6 +15,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.material3.carousel.CarouselItemDrawInfo
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.graphics.luminance
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
@@ -30,6 +38,44 @@ import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.toPath
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+
+/** Dialog windows do not inherit the Activity's edge-to-edge navigation bar settings. */
+@Composable
+@Suppress("DEPRECATION")
+internal fun SheetSystemBars(container: androidx.compose.ui.graphics.Color = BottomSheetDefaults.ContainerColor) {
+    val view = LocalView.current
+    DisposableEffect(view, container) {
+        val provider = generateSequence(view as android.view.View?) { it.parent as? android.view.View }
+            .filterIsInstance<DialogWindowProvider>().firstOrNull()
+        provider?.window?.let { window ->
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            window.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
+            window.isNavigationBarContrastEnforced = false
+            WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars = container.luminance() > .5f
+        }
+        onDispose { }
+    }
+}
+
+internal fun featuredTileSize(width: Dp, height: Dp): Dp =
+    ((width - 40.dp) * .44f).coerceAtMost(height * .21f).coerceIn(124.dp, 200.dp)
+
+@Composable
+internal fun featuredCaptionHeight(secondary: Boolean = false): Dp {
+    val title = MaterialTheme.typography.labelLarge.lineHeight
+    val subtitle = MaterialTheme.typography.labelSmall.lineHeight
+    return with(LocalDensity.current) { 12.dp + title.toDp() + if (secondary) 4.dp + subtitle.toDp() else 0.dp }
+}
+
+/** Measure captions inside the current mask instead of cropping a full-width text line. */
+internal fun Modifier.carouselCaption(info: CarouselItemDrawInfo): Modifier = layout { measurable, constraints ->
+    val left = info.maskRect.left.roundToInt().coerceIn(0, constraints.maxWidth)
+    val right = info.maskRect.right.roundToInt().coerceIn(left, constraints.maxWidth)
+    val width = (right - left).coerceAtLeast(1)
+    val child = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
+    layout(constraints.maxWidth, child.height) { child.place(left, 0) }
+}.graphicsLayer { alpha = if (info.maskRect.width >= 48.dp.toPx()) 1f else 0f }
 
 // The exact seven shapes Material 3's indeterminate loading indicator morphs through
 // (LoadingIndicatorDefaults.IndeterminateIndicatorPolygons), reused as cover masks.
@@ -90,15 +136,18 @@ internal fun MorphingControl(icon: ImageVector, description: String, onClick: ()
 /** Shared top bar for secondary pages: tonal back button plus a single-line title. */
 @Composable
 internal fun PageHeader(title: String, onBack: () -> Unit, modifier: Modifier = Modifier,
-    subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
+    subtitle: String? = null, titleContent: (@Composable () -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {}) {
     Row(modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         FilledTonalIconButton(onClick = onBack, modifier = Modifier.size(48.dp)) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回") }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            if (titleContent != null) titleContent() else {
+                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
         }
         actions()
     }

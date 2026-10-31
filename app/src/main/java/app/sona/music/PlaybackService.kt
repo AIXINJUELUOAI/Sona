@@ -41,6 +41,21 @@ class PlaybackService : MediaSessionService() {
         const val QUEUE_SOURCE = "sona_queue_source"
     }
     private var session: MediaSession? = null
+    private var lastNetworkPolicy = ""
+    private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) { refreshQualityPolicy() }
+        override fun onLost(network: android.net.Network) { refreshQualityPolicy() }
+    }
+    private fun refreshQualityPolicy() { handler.post {
+        if (!destroyed) {
+            val quality = (application as MusicApplication).quality
+            val policy = quality.preferred(Long.MIN_VALUE)
+            if (policy != lastNetworkPolicy) {
+                lastNetworkPolicy = policy
+                session?.player?.let { preloader?.invalidate(it) }
+            }
+        }
+    } }
     private var preloader: AudioPreloader? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val lyricsCommand = SessionCommand(TOGGLE_FLOATING_LYRICS, Bundle.EMPTY)
@@ -164,17 +179,22 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         val api = (application as MusicApplication).api
-        val source = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, DefaultHttpDataSource.Factory()
-            .setConnectTimeoutMs(12_000).setReadTimeoutMs(20_000))) { spec ->
-            if (spec.uri.scheme == "sona") {
+        val upstream = DefaultDataSource.Factory(this, DefaultHttpDataSource.Factory()
+            .setConnectTimeoutMs(12_000).setReadTimeoutMs(20_000))
+        fun resolveSpec(spec: androidx.media3.datasource.DataSpec, playback: Boolean): androidx.media3.datasource.DataSpec {
+            return if (spec.uri.scheme == "sona") {
                 val id = spec.uri.lastPathSegment?.toLongOrNull() ?: error("歌曲编号异常")
-                spec.withUri(android.net.Uri.parse(api.stream(id)))
+                val quality = (application as MusicApplication).quality
+                val info = if (playback) quality.forPlayback(id, spec.uri.toString()) else quality.resolve(id)
+                spec.buildUpon().setUri(info.url).setKey("$id:${info.level}:${info.format}:${info.bitrate}:${info.size}").build()
             } else spec
         }
-        preloader = runCatching { AudioPreloader((application as MusicApplication).audioCache, source) }
+        val resolver = androidx.media3.datasource.ResolvingDataSource.Resolver { resolveSpec(it, true) }
+        val prefetchResolver = androidx.media3.datasource.ResolvingDataSource.Resolver { resolveSpec(it, false) }
+        preloader = runCatching { AudioPreloader((application as MusicApplication).audioCache, upstream, resolver, prefetchResolver) }
             .onFailure { android.util.Log.w("PlaybackService", "Audio cache unavailable", it) }.getOrNull()
         val output = (application as MusicApplication).output
-        val player = ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(preloader?.playbackSource ?: source))
+        val player = ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(preloader?.playbackSource ?: ResolvingDataSource.Factory(upstream, resolver)))
             // Apply the same previous-track policy to app, notification and media-button commands.
             .setMaxSeekToPreviousPositionMs(Long.MAX_VALUE)
             .setAudioOutputProvider(output.audioOutputProvider()).build().apply {
@@ -193,7 +213,11 @@ class PlaybackService : MediaSessionService() {
                 override fun onEvents(player: Player, events: Player.Events) {
                     if (destroyed) return
                     preloader?.update(player)
-                    if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) refreshButtons(player)
+                    (application as MusicApplication).artistCache.update(player)
+                    if (events.containsAny(Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED)) {
+                        refreshButtons(player)
+                        player.currentMediaItem?.let(::songFromItem)?.takeIf { it.key == trackedSong?.key }?.let { trackedSong = it }
+                    }
                     if (restoring && !applyingRestore && player.mediaItemCount > 0) restoreAllowed = false
                     if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_METADATA_CHANGED, Player.EVENT_PLAYLIST_METADATA_CHANGED,
                             Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAY_WHEN_READY_CHANGED,
@@ -210,6 +234,7 @@ class PlaybackService : MediaSessionService() {
                     output.refresh()
                 }
                 override fun onMediaItemTransition(item: androidx.media3.common.MediaItem?, reason: Int) {
+                    (application as MusicApplication).quality.transition(item?.localConfiguration?.uri?.toString(), item?.mediaMetadata?.extras?.getLong("song_id"))
                     if (destroyed) return
                     // Reordering is requested explicitly by an outside-list action, never by
                     // a track transition, list selection, or playback restoration.
@@ -304,6 +329,8 @@ class PlaybackService : MediaSessionService() {
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { android.util.Log.w("SonaFavorites", "Favorite state not refreshed", e) }
         }
+        (application as MusicApplication).quality.policyChanged = ::refreshQualityPolicy
+        getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
         restorePlayback(player)
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
@@ -314,12 +341,15 @@ class PlaybackService : MediaSessionService() {
         if (session?.player?.playWhenReady != true) stopSelf()
     }
     override fun onDestroy() {
+        (application as MusicApplication).quality.policyChanged = null
+        runCatching { getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
         serviceScope.cancel()
         (application as MusicApplication).floatingLyrics.detach()
         recordElapsed()
         storage.execute { (application as MusicApplication).settings.listeningHistory.flush() }
         savePlayback()
         destroyed = true
+        (application as MusicApplication).artistCache.stopPrefetch()
         preloader?.close()
         preloader = null
         storage.shutdown()

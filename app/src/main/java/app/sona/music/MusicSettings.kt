@@ -15,6 +15,12 @@ import javax.crypto.spec.GCMParameterSpec
 
 class MusicSettings(context: Context) {
     private val prefs = context.getSharedPreferences("music", Context.MODE_PRIVATE)
+    var defaultQuality: String
+        get() = prefs.getString("default_quality", "standard") ?: "standard"
+        set(value) { prefs.edit().putString("default_quality", value).apply() }
+    var mobileQuality: String
+        get() = prefs.getString("mobile_quality", "standard") ?: "standard"
+        set(value) { prefs.edit().putString("mobile_quality", value).apply() }
     internal var floatingLyrics: FloatingLyricsConfig
         get() = FloatingLyricsConfig.decode(prefs.getString("floating_lyrics", "").orEmpty())
         set(value) { prefs.edit().putString("floating_lyrics", value.bounded().encode()).apply() }
@@ -47,6 +53,12 @@ class MusicSettings(context: Context) {
     var theme: String
         get() = prefs.getString("theme", "dark").orEmpty()
         set(value) { prefs.edit().putString("theme", value).apply() }
+    var coverLyrics: Boolean
+        get() = prefs.getBoolean("cover_lyrics", false)
+        set(value) { prefs.edit().putBoolean("cover_lyrics", value).apply() }
+    var playerSystemColors: Boolean
+        get() = prefs.getBoolean("player_system_colors", false)
+        set(value) { prefs.edit().putBoolean("player_system_colors", value).apply() }
     var playerStyleMode: PlayerStyleMode
         get() = PlayerStyleMode.entries.firstOrNull { it.name == prefs.getString("player_style_mode", null) } ?: PlayerStyleMode.Default
         set(value) { prefs.edit().putString("player_style_mode", value.name).apply() }
@@ -119,6 +131,12 @@ class MusicSettings(context: Context) {
     fun recentSongs(): List<Song> = runCatching {
         JSONArray(prefs.getString("recent", "[]")).objects().map(::parseSong)
     }.getOrDefault(emptyList())
+    @Synchronized internal fun updateSongMetadata(song: Song) {
+        val songs = recentSongs().map { if (it.key == song.key) song else it }
+        prefs.edit().putString("recent", JSONArray(songs.map(::songJson)).toString()).apply()
+        recentState.value = songs
+        listeningHistory.updateSong(song)
+    }
     @Synchronized fun rememberSong(song: Song) {
         val songs = (listOf(song) + recentSongs()).distinctBy { it.key }.take(200)
         val json = JSONArray(songs.map(::songJson))

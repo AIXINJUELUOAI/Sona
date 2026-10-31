@@ -91,7 +91,7 @@ fun LocalMusicScreen(model: MusicViewModel, preview: Boolean = false) {
                     EmptyState("还没找到本地音乐", "将音频保存到手机的 Music 文件夹，再重新扫描。这里读取系统音乐库中的歌曲。", Icons.Rounded.MusicNote)
                 }
                 itemsIndexed(songs, key = { _, song -> song.key }) { index, song ->
-                    SongRow(song, song.key == model.current?.key, index, songs.size, showSource = false) {
+                    SongRow(song, song.key == model.current?.key, index, songs.size) {
                         if (!preview) model.play(songs, index, source = "local-library")
                     }
                 }
@@ -99,12 +99,13 @@ fun LocalMusicScreen(model: MusicViewModel, preview: Boolean = false) {
         }
         if (model.localPermission && !preview) LocalMusicScrollbar(listState, order?.labels.orEmpty(),
             leadingItems,
-            Modifier.fillMaxSize().padding(top = 16.dp, end = 16.dp, bottom = bottomPadding))
+            Modifier.fillMaxSize().padding(top = 16.dp, bottom = bottomPadding))
         }
     }
     if (showOptions && !preview) ModalBottomSheet(onDismissRequest = { showOptions = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        SheetSystemBars(MaterialTheme.colorScheme.surfaceContainerHigh)
         val arrowRotation by animateFloatAsState(if (descending) 180f else 0f,
             MaterialTheme.motionScheme.defaultSpatialSpec(), label = "local-sort-direction")
         Text("列表选项", Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp),

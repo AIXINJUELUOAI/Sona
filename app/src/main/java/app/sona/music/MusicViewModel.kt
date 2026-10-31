@@ -54,14 +54,109 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         get() = currentPage
         set(value) {
             if (value == currentPage) return
+            if (currentPage == Page.Search) updateQuery("")
             navigatingBack = value == Page.Home
             if (value == Page.Home) history.clear() else history += currentPage
             currentPage = value
         }
     fun back() {
         if (currentPage == Page.Home) return
+        if (currentPage == Page.Search) updateQuery("")
         navigatingBack = true
         currentPage = history.removeLastOrNull() ?: Page.Home
+    }
+    var detailSong by mutableStateOf<Song?>(null)
+    var artistSong by mutableStateOf<Song?>(null)
+    var qualityChanging by mutableStateOf(false)
+        private set
+    fun showDetails(song: Song) { detailSong = song }
+    var artistReturnExpanded = false
+        private set
+    var artistBackPreviewing by mutableStateOf(false)
+    var activeArtist: MusicArtist? = null
+    fun showArtist(song: Song, dismissDetails: Boolean = true) {
+        if (dismissDetails) detailSong = null
+        val currentArtist = activeArtist
+        val sameArtist = artistSong?.isLocal == song.isLocal && currentArtist != null &&
+            (if (song.isLocal) song.artist == currentArtist.name
+             else song.artists.any { it.id > 0 && it.id == currentArtist.id } ||
+                 (song.artists.none { it.id > 0 } && song.artist == currentArtist.name))
+        if (sameArtist || artistSong?.key == song.key) { playerExpanded = false; return }
+        if (artistSong == null) artistReturnExpanded = playerExpanded
+        playerExpanded = false
+        activeArtist = null
+        artistSong = song
+    }
+    fun closeArtist() {
+        artistSong = null
+        activeArtist = null
+        artistBackPreviewing = false
+        playerExpanded = artistReturnExpanded
+    }
+    fun changeQuality(song: Song, level: String) {
+        if (qualityChanging || song.isLocal) return
+        viewModelScope.launch {
+            qualityChanging = true
+            val previous = music.quality.overrides[song.id]
+            try {
+                withContext(Dispatchers.IO) { music.quality.resolve(song.id, level) }
+                music.quality.overrides[song.id] = level
+                val player = controller
+                if (player != null && player.currentMediaItem?.mediaId == song.key) {
+                    val index = player.currentMediaItemIndex
+                    val old = player.getMediaItemAt(index)
+                    val position = player.currentPosition
+                    val playing = player.playWhenReady
+                    val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+                    val listener = object : Player.Listener {
+                        override fun onPlaybackStateChanged(state: Int) {
+                            if (state == Player.STATE_READY) ready.complete(Unit)
+                        }
+                        override fun onMediaItemTransition(item: androidx.media3.common.MediaItem?, reason: Int) {
+                            if (item?.mediaId != song.key) ready.complete(Unit)
+                        }
+                        override fun onPlayerError(exception: PlaybackException) { ready.completeExceptionally(exception) }
+                    }
+                    player.addListener(listener)
+                    try {
+                        player.replaceMediaItem(index, old.buildUpon().setUri("sona://song/${song.id}?revision=${System.nanoTime()}").build())
+                        player.seekTo(index, position); player.prepare(); player.playWhenReady = playing
+                        kotlinx.coroutines.withTimeout(30_000) { ready.await() }
+                    } catch (e: Exception) {
+                        player.removeListener(listener)
+                        if (previous == null) music.quality.overrides.remove(song.id) else music.quality.overrides[song.id] = previous
+                        if (player.currentMediaItem?.mediaId == song.key) {
+                            val currentIndex = player.currentMediaItemIndex
+                            player.replaceMediaItem(currentIndex, old); player.seekTo(currentIndex, position)
+                            player.prepare(); player.playWhenReady = playing
+                        }
+                        if (e is CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+                        error = "音质切换失败，已恢复原音源"
+                    } finally { player.removeListener(listener) }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = e.message ?: "音质切换失败，保留原音源" }
+            finally { qualityChanging = false }
+        }
+    }
+    fun refreshEditedSong(song: Song) {
+        viewModelScope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) { refreshLocalSong(getApplication(), song) }
+                settings.updateSongMetadata(updated)
+                localSongs = localSongs.map { if (it.key == song.key) updated else it }
+                recent = recent.map { if (it.key == song.key) updated else it }
+                controller?.let { player ->
+                    for (i in 0 until player.mediaItemCount) if (player.getMediaItemAt(i).mediaId == song.key) player.replaceMediaItem(i, updated.mediaItem())
+                    syncPlayer()
+                }
+                if (detailSong?.key == song.key) detailSong = updated
+                localArtworkRevision++
+                if (current?.key == updated.key) loadLyrics(updated.id)
+                rebuildLocalHome(); rebuildRecommendations()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = "文件已移动或暂不可读取，请在本地音乐中刷新" }
+        }
     }
     var playerExpanded by mutableStateOf(false)
     var deskMode by mutableStateOf(false)
@@ -70,6 +165,10 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     var queueVisible by mutableStateOf(false)
     var outputVisible by mutableStateOf(false)
     var theme by mutableStateOf(settings.theme)
+    var coverLyrics by mutableStateOf(settings.coverLyrics)
+        private set
+    var playerSystemColors by mutableStateOf(settings.playerSystemColors)
+        private set
     var playerStyleMode by mutableStateOf(settings.playerStyleMode)
         private set
     var coverShapeMode by mutableStateOf(settings.coverShapeMode)
@@ -879,6 +978,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun setAppearance(value: String) { theme = value; settings.theme = value }
+    fun updateCoverLyrics(value: Boolean) { coverLyrics = value; settings.coverLyrics = value }
+    fun updatePlayerSystemColors(value: Boolean) { playerSystemColors = value; settings.playerSystemColors = value }
     fun setPlayerStyle(value: PlayerStyleMode) {
         playerStyleMode = value
         settings.playerStyleMode = value

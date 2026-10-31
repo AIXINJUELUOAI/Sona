@@ -19,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
@@ -45,7 +46,22 @@ import kotlin.math.roundToInt
 @Composable
 @Suppress("DEPRECATION")
 fun SonaApp(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
-    val songScheme = rememberCoverScheme(model.current?.cover, dark, systemScheme)
+    val detailState = rememberSaveableStateHolder()
+    CompositionLocalProvider(LocalSongDetails provides model::showDetails) {
+        SonaContent(model, dark, systemScheme)
+        model.detailSong?.let { song ->
+            val scheme = rememberCoverScheme(if (model.playerSystemColors) null else song.cover, dark, systemScheme)
+            MaterialTheme(colorScheme = scheme) {
+                detailState.SaveableStateProvider(song.key) { SongDetailsSheet(model, song) }
+            }
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun SonaContent(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
+    val songScheme = rememberCoverScheme(if (model.playerSystemColors) null else model.current?.cover, dark, systemScheme)
     val snackbar = remember { SnackbarHostState() }
     val homeScroll = rememberLazyListState()
     // Back previews and the restored home must start at the same carousel position.
@@ -54,6 +70,9 @@ fun SonaApp(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
         else model.localCollections.count { it.key != "favorites" }
     }
     val searchScroll = rememberLazyListState()
+    LaunchedEffect(model.page) {
+        if (model.page == Page.Search && model.query.isBlank()) searchScroll.scrollToItem(0)
+    }
     val libraryScroll = rememberLazyListState()
     // Back previews and restored settings share the same position from their first frame.
     val floatingLyricsScroll = rememberScrollState()
@@ -99,7 +118,7 @@ fun SonaApp(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
     Box(Modifier.fillMaxSize().background(systemBarSurface)) {
         // Browse pages stay composed under the player so collapsing never rebuilds the home screen.
         ModalNavigationDrawer(drawerContent = { SettingsDrawer(model, drawer) { scope.launch { drawer.close() } } }, drawerState = drawer,
-            gesturesEnabled = !expanded && (drawer.isOpen || model.page == Page.Home)) {
+            gesturesEnabled = !expanded && model.artistSong == null && (drawer.isOpen || model.page == Page.Home)) {
             // Surface supplies onSurface as the content colour, so text follows light/dark themes.
             Surface(Modifier.fillMaxSize(), color = systemScheme.surfaceContainer, contentColor = systemScheme.onSurface) {
                 val browseTransition = updateTransition(model.page, label = "browse-page")
@@ -110,7 +129,7 @@ fun SonaApp(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
                     val returnPage = remember(page) { model.previousPage }
                     val backPreview = rememberBackPreview(
                         enabled = page == model.page && page != Page.Home &&
-                            !expanded && !drawer.isOpen && !model.queueVisible && !model.outputVisible,
+                            !expanded && !drawer.isOpen && !model.queueVisible && !model.outputVisible && model.detailSong == null && model.artistSong == null,
                         onBack = { model.back() })
                     val phase = pageMotionProgress()
                     val exiting = transition.targetState == EnterExitState.PostExit
@@ -134,7 +153,25 @@ fun SonaApp(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
                 }
             }
         }
-        PlayerOverlay(model, songScheme, expanded)
+        val artistTransition = updateTransition(model.artistSong, label = "artist-page")
+        val enteringArtist = artistTransition.targetState != null && artistTransition.currentState != artistTransition.targetState
+        val previewPlayer = model.artistSong != null && model.artistReturnExpanded && (model.artistBackPreviewing || enteringArtist)
+        if (previewPlayer) Box(Modifier.fillMaxSize().backPreviewBackdrop("artist-player-return")) {
+            PlayerOverlay(model, songScheme, expanded = true, preview = true)
+        }
+        artistTransition.AnimatedContent(modifier = Modifier.fillMaxSize().zIndex(1f),
+            transitionSpec = { (EnterTransition.None togetherWith ExitTransition.None).using(SizeTransform(clip = false)) },
+            contentKey = { it?.key }) { origin ->
+            if (origin != null) {
+                val phase = pageMotionProgress()
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    alpha = if (transition.targetState == EnterExitState.Visible) 1f - phase else 1f
+                }) { ArtistOverlay(model, origin, phase) }
+            }
+        }
+        Box(Modifier.fillMaxSize().zIndex(if (expanded && model.artistSong == null) .5f else 2f)) {
+            if (!previewPlayer) key(model.artistSong?.key) { PlayerOverlay(model, songScheme, expanded) }
+        }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
             .padding(start = 16.dp, end = 16.dp, bottom = if (model.current != null && !expanded) 88.dp else 16.dp))
     }
@@ -155,7 +192,8 @@ fun SonaApp(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
 
 @UnstableApi
 @Composable
-private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorScheme, expanded: Boolean) {
+private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorScheme, expanded: Boolean, preview: Boolean = false) {
+    // Entering an artist is page navigation, not the player-to-mini shared morph.
     val playerState = remember { SeekableTransitionState(expanded) }
     val playerTransition = rememberTransition(playerState, label = "shared-player")
     val motion = MaterialTheme.motionScheme
@@ -185,7 +223,7 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
     }
     var releaseExpansion by remember { mutableFloatStateOf(1f) }
     val playerBackPreview = rememberBackPreview(
-        enabled = expanded && !model.deskMode && !model.lyricsVisible && !model.queueVisible && !model.outputVisible,
+        enabled = !preview && expanded && !model.deskMode && !model.lyricsVisible && !model.queueVisible && !model.outputVisible && model.detailSong == null,
         onBack = {
             releaseExpansion = if (playerAtRest) 1f else (1f - coverProgress).coerceIn(0f, 1f)
             model.playerExpanded = false

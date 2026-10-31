@@ -46,10 +46,10 @@ internal fun LyricColorsScreen(model: MusicViewModel, scroll: ScrollState) {
             .graphicsLayer { alpha = if (controller.options.enabled) 1f else .38f }
             .padding(horizontal = 16.dp).padding(bottom = contentBottomPadding(model.current != null)),
             verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            LyricSettingsGroup("默认颜色") {
+            SettingsGroup("默认颜色") {
                 LyricPresetPalette(controller.options.textColor, enabled = controller.options.enabled) { controller.update(controller.options.copy(textColor = it)) }
             }
-            LyricSettingsGroup("应用专属颜色") { LyricAppColorSettings(controller) }
+            SettingsGroup("应用专属颜色") { LyricAppColorSettings(controller) }
         }
     }
 }
@@ -72,7 +72,7 @@ private fun LyricAppColorSettings(controller: FloatingLyricsController) {
         pendingAdd = false
         if (continueAdding) picking = true
     }
-    LyricSettingsRow(Icons.Rounded.Add, "添加应用", enabled = options.enabled) {
+    SettingsRow(Icons.Rounded.Add, "添加应用", enabled = options.enabled) {
         if (hasLyricUsageAccess(context)) picking = true
         else {
             pendingAdd = true
@@ -105,6 +105,7 @@ private fun LyricAppColorSettings(controller: FloatingLyricsController) {
         var query by remember { mutableStateOf("") }
         val visibleApps = remember(apps, query) { apps.orEmpty().filter { it.label.contains(query, true) || it.packageName.contains(query, true) } }
         ModalBottomSheet(onDismissRequest = { picking = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            SheetSystemBars()
             Column(Modifier.fillMaxWidth().fillMaxHeight(.8f).padding(horizontal = 24.dp)) {
                 Text("选择应用", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 OutlinedTextField(query, { query = it }, label = { Text("搜索应用") }, singleLine = true,

@@ -4,13 +4,11 @@
 package app.sona.music
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -26,10 +24,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,107 +33,133 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlin.math.abs
 
-/**
- * Desk mode for landscape. Two fixed compositions:
- * Both styles use equal columns: cover or bold title/artwork on the left,
- * information or lyrics and the same fixed transport layout on the right.
- * Tapping the cover swaps them. Chrome is gone: back collapses the player, and a right-to-left
- * swipe over the right column brings the lyrics in for the default style.
- */
+/** Default desk mode keeps the artwork, information viewport and controls in separate panes. */
 @UnstableApi
 @Composable
 internal fun DeskPlayerScreen(model: MusicViewModel) {
     val song = model.current ?: return
     val scheme = MaterialTheme.colorScheme
-    BackHandler { model.playerExpanded = false }
+    BackHandler(enabled = model.detailSong == null && !model.queueVisible && !model.outputVisible) { model.playerExpanded = false }
     val bold = model.boldPlayer
     val onSwitchStyle: (() -> Unit)? = if (model.playerStyleMode == PlayerStyleMode.TapToSwitch)
         ({ model.togglePlayerStyle(bold) }) else null
-    val lyrics = remember { Animatable(if (model.deskLyricsOpen) 1f else 0f) }
-    LaunchedEffect(lyrics) {
-        snapshotFlow { lyrics.value }.collect { model.deskLyricsOpen = it >= .5f }
+    if (!bold) {
+        DefaultDeskPlayer(model, song, onSwitchStyle)
+        return
     }
-    val scope = rememberCoroutineScope()
-    val safe = WindowInsets.safeDrawing
+    // Keep the existing bold composition while the default mode is revised.
     Box(Modifier.fillMaxSize().background(scheme.primaryContainer)
-        .windowInsetsPadding(safe)
+        .windowInsetsPadding(WindowInsets.safeDrawing)
         .padding(horizontal = 20.dp, vertical = 12.dp)) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val boxWidth = maxWidth
-            val boxHeight = maxHeight
-            if (boxWidth > boxHeight) {
-                val columnWidth = (boxWidth - 32.dp) / 2
+            if (maxWidth > maxHeight) {
+                val columnWidth = (maxWidth - 32.dp) / 2
                 Row(Modifier.fillMaxSize()) {
-                    if (bold) {
-                        BoldArtwork(model, song, Modifier.width(columnWidth).fillMaxHeight(), onSwitchStyle)
-                    } else {
-                        CoverTile(song, minOf(columnWidth, boxHeight),
-                            Modifier.width(columnWidth).fillMaxHeight(), buffering = model.buffering, onTap = onSwitchStyle)
-                    }
+                    BoldArtwork(model, song, Modifier.width(columnWidth).fillMaxHeight(), onSwitchStyle)
                     Spacer(Modifier.width(32.dp))
-                    Box(Modifier.width(columnWidth).fillMaxHeight()
-                        .then(if (bold) Modifier else Modifier.lyricsSwipe(lyrics, scope))) {
-                        InfoColumn(model, song, lyrics.value, bold)
-                    }
+                    Box(Modifier.width(columnWidth).fillMaxHeight()) { BoldInfoColumn(model) }
                 }
             } else {
-                // Portrait only happens in a constrained window; keep the same pieces stacked.
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                        if (bold) BoldArtwork(model, song, Modifier.fillMaxSize(), onSwitchStyle)
-                        else CoverTile(song, minOf(maxWidth, maxHeight), Modifier.fillMaxSize(),
-                            buffering = model.buffering, onTap = onSwitchStyle)
-                    }
-                    Box(Modifier.weight(1f).fillMaxWidth()
-                        .then(if (bold) Modifier else Modifier.lyricsSwipe(lyrics, scope))) {
-                        InfoColumn(model, song, lyrics.value, bold)
-                    }
+                    BoldArtwork(model, song, Modifier.weight(1f).fillMaxWidth(), onSwitchStyle)
+                    Box(Modifier.weight(1f).fillMaxWidth()) { BoldInfoColumn(model) }
                 }
             }
         }
     }
 }
 
-/** Default composition: the artwork alone, tap to switch to the bold layout. */
+@UnstableApi
 @Composable
-private fun CoverTile(song: Song, size: androidx.compose.ui.unit.Dp, modifier: Modifier,
-    buffering: Boolean, onTap: (() -> Unit)?) {
-    Box(modifier, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(size).clip(RoundedCornerShape(28.dp))
-            .then(if (onTap != null) Modifier.clickable(onClickLabel = "切换播放页样式", onClick = onTap) else Modifier)) {
-            BufferingArtwork(song, buffering, RoundedCornerShape(28.dp), Modifier.fillMaxSize())
+private fun DefaultDeskPlayer(model: MusicViewModel, song: Song, switchStyle: (() -> Unit)?) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primaryContainer)
+        .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp, vertical = 12.dp)) {
+        if (maxWidth > maxHeight) {
+            val coverSize = minOf(maxHeight, (maxWidth - 32.dp) / 2)
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(32.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                DeskCover(song, model.buffering, Modifier.size(coverSize), switchStyle)
+                DefaultDeskContent(model, song, Modifier.weight(1f).fillMaxHeight())
+            }
+        } else {
+            // Constrained windows retain usable controls instead of forcing two narrow columns.
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    DeskCover(song, model.buffering, Modifier.size(minOf(maxWidth, maxHeight)), switchStyle)
+                }
+                DefaultDeskContent(model, song, Modifier.weight(1f).fillMaxWidth())
+            }
         }
     }
 }
 
-/** Lyrics and the permanent playback buttons share the right pane, without a seek bar. */
 @Composable
-private fun InfoColumn(model: MusicViewModel, song: Song, lyrics: Float, bold: Boolean) {
+private fun DeskCover(song: Song, buffering: Boolean, modifier: Modifier, switchStyle: (() -> Unit)?) {
+    val shape = RoundedCornerShape(28.dp)
+    Box(modifier.testTag("desk-cover").clip(shape)
+        .then(if (switchStyle != null) Modifier.clickable(onClickLabel = "切换播放页样式", onClick = switchStyle) else Modifier)) {
+        BufferingArtwork(song, buffering, shape, Modifier.fillMaxSize())
+    }
+}
+
+@UnstableApi
+@Composable
+private fun DefaultDeskContent(model: MusicViewModel, song: Song, modifier: Modifier) {
+    val pager = rememberPagerState(initialPage = if (model.deskLyricsOpen) 1 else 0) { 2 }
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.collect { model.deskLyricsOpen = it == 1 }
+    }
+    Column(modifier) {
+        HorizontalPager(state = pager, beyondViewportPageCount = 1,
+            modifier = Modifier.fillMaxWidth().weight(1f).clipToBounds().testTag("desk-info-lyrics")) { page ->
+            if (page == 0) DeskSongInfo(model, song) else LyricsContent(model, compact = true)
+        }
+        // The seek slider is outside the pager, so scrubbing never changes the lyrics page.
+        Column(Modifier.fillMaxWidth().testTag("desk-transport")) {
+            SeekControl(model, Modifier.fillMaxWidth())
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatTime(model.position), style = MaterialTheme.typography.labelSmall)
+                Text(formatTime(model.duration), style = MaterialTheme.typography.labelSmall)
+            }
+            Spacer(Modifier.height(8.dp))
+            DeskControls(model, Modifier.fillMaxWidth().height(48.dp))
+        }
+    }
+}
+
+@UnstableApi
+@Composable
+private fun DeskSongInfo(model: MusicViewModel, song: Song) {
     val scheme = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) {
-            if (bold) LyricsContent(model, compact = true)
-            else {
-                Column(Modifier.fillMaxWidth().align(Alignment.BottomStart)
-                    .graphicsLayer { alpha = 1f - lyrics }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(song.title, Modifier.fillMaxWidth().basicMarquee(initialDelayMillis = 1800),
-                        maxLines = 1, style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold, color = scheme.primary)
-                    Text(song.artist, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium, color = scheme.primary.copy(alpha = .78f))
-                    if (song.album.isNotBlank()) Text(song.album, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium, color = scheme.primary.copy(alpha = .55f))
-                }
-                DeskLyricsOverlay(model, lyrics, Modifier.fillMaxSize())
-            }
+    val artistHeight = with(LocalDensity.current) { MaterialTheme.typography.titleMedium.lineHeight.toDp() }
+    val albumHeight = with(LocalDensity.current) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() }
+    Column(Modifier.fillMaxSize().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.BottomStart) {
+            BasicText(song.title, Modifier.fillMaxWidth().clickable { model.showDetails(song) },
+                style = MaterialTheme.typography.headlineMedium.copy(color = scheme.primary,
+                    fontWeight = FontWeight.Bold, lineBreak = LineBreak.Heading),
+                maxLines = 3, overflow = TextOverflow.Ellipsis,
+                autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = 32.sp, stepSize = 1.sp))
         }
-        Spacer(Modifier.height(if (bold) 8.dp else 20.dp))
+        Box(Modifier.fillMaxWidth().height(artistHeight), contentAlignment = Alignment.CenterStart) {
+            Text(song.artist, Modifier.clickable { model.showArtist(song) }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.titleMedium, color = scheme.primary.copy(alpha = .78f))
+        }
+        Box(Modifier.fillMaxWidth().height(albumHeight), contentAlignment = Alignment.CenterStart) {
+            Text(song.album, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium, color = scheme.primary.copy(alpha = .55f))
+        }
+    }
+}
+
+@Composable
+private fun BoldInfoColumn(model: MusicViewModel) {
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) { LyricsContent(model, compact = true) }
+        Spacer(Modifier.height(8.dp))
         DeskControls(model, Modifier.fillMaxWidth().height(48.dp))
     }
 }
@@ -157,7 +179,7 @@ private fun BoldArtwork(model: MusicViewModel, song: Song, modifier: Modifier, o
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.TopStart) {
                 // Native balanced wrapping handles CJK and mixed-language titles with one rule.
-                BasicText(title.main, Modifier.fillMaxWidth(),
+                BasicText(title.main, Modifier.fillMaxWidth().clickable { model.showDetails(song) },
                     style = MaterialTheme.typography.displayLarge.copy(color = scheme.primary,
                         fontWeight = FontWeight.Black, lineHeight = TextUnit.Unspecified,
                         lineBreak = LineBreak.Heading),
@@ -171,7 +193,7 @@ private fun BoldArtwork(model: MusicViewModel, song: Song, modifier: Modifier, o
                     Text(title.version, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium, color = scheme.onSurfaceVariant)
                     Box(Modifier.fillMaxWidth().height(artistHeight), contentAlignment = Alignment.BottomStart) {
-                        Text(song.artist, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        Text(song.artist, modifier = Modifier.clickable { if (model.boldPlayer) model.showDetails(song) else model.showArtist(song) }, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                     Text(song.album, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -211,56 +233,3 @@ private fun DeskControls(model: MusicViewModel, modifier: Modifier) {
         }
     }
 }
-
-/** Lyrics slide in from the right and own the column while visible. */
-@Composable
-private fun DeskLyricsOverlay(model: MusicViewModel, progress: Float, modifier: Modifier) {
-    if (progress <= 0.001f) return
-    Box(modifier.graphicsLayer {
-        translationX = (1f - progress) * size.width
-        alpha = progress
-    }) {
-        LyricsContent(model, compact = true)
-    }
-}
-
-/** Right-to-left opens the lyrics, the opposite swipe closes them; a flick commits either way. */
-private fun Modifier.lyricsSwipe(lyrics: Animatable<Float, *>, scope: CoroutineScope): Modifier =
-    pointerInput(Unit) {
-        val velocity = VelocityTracker()
-        var motion: Job? = null
-        var start = 0f
-        var startedOpen = false
-        var distance = 0f
-        detectHorizontalDragGestures(
-            onDragStart = {
-                motion?.cancel()
-                start = lyrics.value
-                startedOpen = start >= 0.5f
-                distance = 0f
-                velocity.resetTracking()
-            },
-            onHorizontalDrag = { change, dragAmount ->
-                change.consume()
-                velocity.addPosition(change.previousUptimeMillis, change.previousPosition)
-                velocity.addPosition(change.uptimeMillis, change.position)
-                distance += dragAmount
-                val progress = (start - distance / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                motion?.cancel()
-                motion = scope.launch { lyrics.snapTo(progress) }
-            },
-            onDragEnd = {
-                val speed = velocity.calculateVelocity().x
-                val open = when {
-                    abs(speed) >= 500.dp.toPx() -> speed < 0f
-                    abs(distance) >= size.width * 0.15f -> distance < 0f
-                    else -> startedOpen
-                }
-                motion?.cancel()
-                motion = scope.launch { lyrics.animateTo(if (open) 1f else 0f, tween(220)) }
-            },
-            onDragCancel = {
-                motion?.cancel()
-                motion = scope.launch { lyrics.animateTo(if (startedOpen) 1f else 0f, tween(220)) }
-            })
-    }

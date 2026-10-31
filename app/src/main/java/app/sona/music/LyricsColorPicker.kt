@@ -71,6 +71,7 @@ internal fun LyricPresetPalette(color: Int, enabled: Boolean = true, change: (In
 @Composable
 internal fun LyricsColorDialog(title: String, color: Int, dismiss: () -> Unit, change: (Int) -> Unit) {
     ModalBottomSheet(onDismissRequest = dismiss) {
+        SheetSystemBars()
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp)) {
             Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             LyricPresetPalette(color) { change(it); dismiss() }

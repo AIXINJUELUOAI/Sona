@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 data class Song(val id: Long, val title: String, val artist: String, val album: String = "", val cover: String = "", val duration: Long = 0,
-    val localUri: String = "", val localDateAdded: Long = 0) {
+    val localUri: String = "", val localDateAdded: Long = 0, val artists: List<MusicArtist> = emptyList()) {
     val isLocal: Boolean get() = localUri.isNotBlank()
     val key: String get() = if (isLocal) localUri else id.toString()
     val sourceLabel: String get() = if (isLocal) "本地" else "网易云"
@@ -12,6 +12,9 @@ data class Song(val id: Long, val title: String, val artist: String, val album: 
 
 enum class SearchSource(val label: String) { All("全部"), Local("本地"), Cloud("网易云") }
 enum class PlayerStyleMode(val label: String) { Default("默认"), Bold("大胆"), TapToSwitch("点击切换") }
+data class MusicArtist(val id: Long, val name: String)
+data class ArtistAlbum(val id: Long, val name: String, val cover: String, val year: String = "", val songs: List<Song> = emptyList())
+
 data class MusicList(val id: Long, val name: String, val cover: String, val count: Int = 0)
 data class LyricLine(val timeMs: Long, val text: String, val translation: String = "")
 data class Profile(val id: Long, val name: String, val avatarUrl: String = "")
@@ -30,7 +33,7 @@ fun parseSong(json: JSONObject): Song {
     return Song(json.getLong("id"), json.optString("name", "未命名歌曲"),
         artists.objects().joinToString(" / ") { it.optString("name") }.ifBlank { "未知歌手" },
         album.optString("name"), album.optString("picUrl").replace("http://", "https://"),
-        json.optLong("dt", json.optLong("duration")), json.optString("localUri"), json.optLong("localDateAdded"))
+        json.optLong("dt", json.optLong("duration")), json.optString("localUri"), json.optLong("localDateAdded"), artists.objects().map { MusicArtist(it.optLong("id"), it.optString("name")) })
 }
 
 fun parseList(json: JSONObject) = MusicList(json.getLong("id"), json.optString("name"),

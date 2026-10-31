@@ -22,14 +22,15 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 
 /** Match the top corners to the content edges, while preserving overflow further down. */
-internal fun Modifier.scrollViewport(horizontalInset: Dp = 0.dp): Modifier = drawWithCache {
+internal fun Modifier.scrollViewport(horizontalInset: Dp = 0.dp, topInset: Dp = 0.dp, cornerFraction: Float = 1f): Modifier = drawWithCache {
+    val top = topInset.toPx().coerceIn(0f, size.height)
     val inset = horizontalInset.toPx().coerceIn(0f, size.width / 2f)
-    val radius = 28.dp.toPx().coerceAtMost((size.width - inset * 2f) / 2f).coerceAtMost(size.height)
+    val radius = (28.dp.toPx() * cornerFraction.coerceIn(0f, 1f)).coerceAtMost((size.width - inset * 2f) / 2f).coerceAtMost(size.height - top)
     val outline = Path().apply {
-        addRoundRect(RoundRect(Rect(inset, 0f, size.width - inset, size.height),
+        addRoundRect(RoundRect(Rect(inset, top, size.width - inset, size.height),
             topLeft = CornerRadius(radius), topRight = CornerRadius(radius)))
         // Only the top edge is masked; artwork and carousels retain their existing side space.
-        addRect(Rect(0f, radius, size.width, size.height))
+        addRect(Rect(0f, top + radius, size.width, size.height))
     }
     onDrawWithContent { clipPath(outline) { this@onDrawWithContent.drawContent() } }
 }

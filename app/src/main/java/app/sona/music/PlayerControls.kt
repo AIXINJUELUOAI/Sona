@@ -18,6 +18,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToLong
 
+internal val SeekControlHeight = 48.dp
+
 // Keep the platform Slider's gestures, keyboard controls and accessibility; replace only its visuals.
 @Composable
 internal fun WaveSeekBar(position: Long, duration: Long, playing: Boolean, enabled: Boolean,
@@ -34,7 +36,7 @@ internal fun WaveSeekBar(position: Long, duration: Long, playing: Boolean, enabl
     Slider(state = state, onValueChange = { seeking = true; preview = it },
         onValueChangeFinished = { if (seeking) onSeek((preview * duration).roundToLong()); seeking = false },
         enabled = enabled && duration > 0,
-        modifier = modifier.heightIn(min = 48.dp).testTag("wave-seek").semantics { contentDescription = "播放进度" },
+        modifier = modifier.height(SeekControlHeight).testTag("wave-seek").semantics { contentDescription = "播放进度" },
         thumb = { Box(Modifier.size(4.dp, 18.dp).background(color, RoundedCornerShape(2.dp))) },
         track = { slider ->
             LinearWavyProgressIndicator(progress = { slider.value },

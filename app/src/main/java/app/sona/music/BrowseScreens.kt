@@ -3,14 +3,15 @@ package app.sona.music
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 
 import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
@@ -50,6 +51,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,7 +119,7 @@ internal fun HomeContent(
 ) {
     val scheme = MaterialTheme.colorScheme
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val tileSize = ((maxWidth - 40.dp) * 0.44f).coerceAtMost(maxHeight * 0.21f).coerceIn(124.dp, 200.dp)
+        val tileSize = featuredTileSize(maxWidth, maxHeight)
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 8.dp).height(56.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -239,7 +241,7 @@ private fun HomePlaylistStrip(loggedIn: Boolean, discovery: List<MusicList>, loc
     }
     val display: List<HomeTile?> = if (tiles.isEmpty()) List(2) { null } else tiles
     val tileShape = outerCornerShape
-    @Composable fun Tile(tile: HomeTile?, modifier: Modifier, coverModifier: Modifier = Modifier) {
+    @Composable fun Tile(tile: HomeTile?, modifier: Modifier, coverModifier: Modifier = Modifier, captionModifier: Modifier = Modifier) {
         val tileIcon = tile?.icon
         Column(modifier.clickable(enabled = tile != null || !loading) {
             if (tile != null) tile.onClick() else onRetry()
@@ -257,7 +259,7 @@ private fun HomePlaylistStrip(loggedIn: Boolean, discovery: List<MusicList>, loc
                     }
                 }
             }
-            Text(tile?.title ?: if (loading) "正在发现好音乐" else "轻点重试",
+            Text(tile?.title ?: if (loading) "正在发现好音乐" else "轻点重试", modifier = captionModifier,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
         }
     }
@@ -267,8 +269,8 @@ private fun HomePlaylistStrip(loggedIn: Boolean, discovery: List<MusicList>, loc
         }
     } else {
         HorizontalMultiBrowseCarousel(state = carousel, preferredItemWidth = tileSize,
-            itemSpacing = 8.dp, modifier = Modifier.fillMaxWidth().height(tileSize + 30.dp)) { index ->
-            Tile(display[index], Modifier.fillMaxSize(), Modifier.maskClip(tileShape))
+            itemSpacing = 8.dp, modifier = Modifier.fillMaxWidth().height(tileSize + featuredCaptionHeight())) { index ->
+            Tile(display[index], Modifier.fillMaxSize(), Modifier.maskClip(tileShape), Modifier.carouselCaption(carouselItemDrawInfo))
         }
     }
 }
@@ -366,8 +368,7 @@ fun SearchScreen(model: MusicViewModel, scroll: LazyListState, preview: Boolean 
                 } }
             }
             itemsIndexed(searchResults, key = { _, s -> s.key }) { index, song ->
-                SongRow(song, song.key == model.current?.key, index, searchResults.size,
-                    showSource = model.searchSource != SearchSource.Local) { model.play(searchResults, index, source = model.searchQueueSource) }
+                SongRow(song, song.key == model.current?.key, index, searchResults.size) { model.play(searchResults, index, source = model.searchQueueSource) }
             }
             if (model.searchLoading) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator() } }
             else if (model.searchHasMore) item { TextButton(onClick = { model.search(more = true) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("加载更多") } }
@@ -434,19 +435,64 @@ private fun LocalPlaylistRow(title: String, subtitle: String, icon: ImageVector,
 @UnstableApi
 @Composable
 fun SongsScreen(model: MusicViewModel, back: () -> Unit, dailyRecommendations: Boolean = false) {
-    val songs = if (dailyRecommendations) model.daily else model.songList
+    val allSongs = if (dailyRecommendations) model.daily else model.songList
     val loading = if (dailyRecommendations) model.busy else model.listLoading
     val source = if (dailyRecommendations) model.dailySource else model.songListSource
+    val favorites = !dailyRecommendations && source.startsWith("favorites:")
+    var searching by rememberSaveable(source) { mutableStateOf(false) }
+    var query by rememberSaveable(source) { mutableStateOf("") }
+    val songs = remember(allSongs, query, favorites) {
+        if (favorites && query.isNotBlank()) searchLocalSongs(allSongs, query) else allSongs
+    }
+    val requester = remember { FocusRequester() }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun closeSearch() { searching = false; query = ""; focus.clearFocus(); keyboard?.hide() }
+    BackHandler(searching && model.page == Page.Songs && !model.playerExpanded) { closeSearch() }
     val scroll = key(source) { rememberLazyListState() }
+    LaunchedEffect(source, query) { if (favorites) scroll.scrollToItem(0) }
     val bottomPadding = contentBottomPadding(model.current != null)
     Column(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val showPlayLabel = maxWidth >= 440.dp
-            PageHeader(if (dailyRecommendations) "每日推荐" else model.songListTitle, back,
-                subtitle = "共 ${songs.size} 首") {
-                LocatePlayingButton(scroll, songs, model.current?.key,
+            PageHeader(if (dailyRecommendations) "每日推荐" else model.songListTitle,
+                { if (searching) closeSearch() else back() }, subtitle = "共 ${songs.size} 首",
+                titleContent = if (favorites) ({
+                    Box(Modifier.fillMaxWidth().height(56.dp)) {
+                        AnimatedContent(searching, Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd,
+                            transitionSpec = {
+                                (if (targetState) (fadeIn(tween(120)) +
+                                    expandHorizontally(tween(220), expandFrom = Alignment.End)) togetherWith fadeOut(tween(90))
+                                else fadeIn(tween(120, delayMillis = 60)) togetherWith (fadeOut(tween(90)) +
+                                    shrinkHorizontally(tween(180), shrinkTowards = Alignment.End)))
+                                    .using(SizeTransform(clip = false))
+                            }, label = "favorite-search") { open ->
+                            if (open) {
+                                LaunchedEffect(Unit) {
+                                    if (model.page == Page.Songs && !model.playerExpanded) requester.requestFocus()
+                                }
+                                TextField(query, onValueChange = { query = it }, singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().focusRequester(requester), shape = CircleShape,
+                                    placeholder = { Text("搜索喜欢的音乐", maxLines = 1) },
+                                    colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent,
+                                        unfocusedIndicatorColor = Color.Transparent),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus(); keyboard?.hide() }))
+                            } else Column(Modifier.fillMaxWidth()) {
+                                Text(model.songListTitle, style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("共 ${allSongs.size} 首", style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }) else null) {
+                if (!favorites || !searching) LocatePlayingButton(scroll, songs, model.current?.key,
                     leadingItems = if (dailyRecommendations) 1 else 0, bottomInset = bottomPadding, alwaysVisible = true)
-                Button(onClick = {
+                if (favorites) FilledTonalIconButton(onClick = { if (searching) closeSearch() else searching = true },
+                    modifier = Modifier.size(48.dp)) {
+                    Icon(if (searching) Icons.Rounded.Close else Icons.Rounded.Search, if (searching) "收起搜索" else "搜索喜欢的音乐")
+                } else Button(onClick = {
                     model.play(songs, source = source, restartQueue = true, origin = PlaybackOrigin.OutsideList)
                     model.playerExpanded = true
                 }, enabled = songs.isNotEmpty() && !loading, shapes = ButtonDefaults.shapes(),
@@ -469,13 +515,15 @@ fun SongsScreen(model: MusicViewModel, back: () -> Unit, dailyRecommendations: B
                 }
             }
             itemsIndexed(songs, key = { _, song -> song.key }) { index, song ->
-                SongRow(song, song.key == model.current?.key, index, songs.size,
-                    showSource = !dailyRecommendations && !model.songListIsCloudOnly && model.songListTitle != "本地收藏") {
-                    model.play(songs, index, source = source)
+                SongRow(song, song.key == model.current?.key, index, songs.size) {
+                    model.play(allSongs, allSongs.indexOfFirst { it.key == song.key }, source = source)
                 }
             }
             if (loading) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator() } }
             else if (!dailyRecommendations && model.listHasMore) item { TextButton(onClick = model::loadMoreList, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("加载更多") } }
+            else if (favorites && query.isNotBlank() && songs.isEmpty()) item {
+                EmptyState("没有找到匹配歌曲", "试试歌曲名、歌手或专辑名", Icons.Rounded.Search)
+            }
             else if (songs.isEmpty()) item { EmptyState("还没有歌曲",
                 if (dailyRecommendations) "暂未获取到每日推荐，请点击刷新重试。"
                 else if (model.songListTitle == "为你混合推荐") "先读取本地音乐，或搜索并收听网易云歌曲，就能开始推荐。"
@@ -487,7 +535,7 @@ fun SongsScreen(model: MusicViewModel, back: () -> Unit, dailyRecommendations: B
 
 // Expressive segmented row: large outer corners on the group, tight inner corners, a filled pill for the current song.
 @Composable
-fun SongRow(song: Song, active: Boolean, index: Int, count: Int, showSource: Boolean = true, onClick: () -> Unit) {
+fun SongRow(song: Song, active: Boolean, index: Int, count: Int, onClick: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
     SegmentedListItem(onClick = onClick, shapes = if (active) ListItemDefaults.segmentedShapes(0, 1).copy(shape = outerCornerShape)
             else ListItemDefaults.segmentedShapes(index, count).copy(shape = segmentedOuterShape(index, count)),
@@ -497,7 +545,7 @@ fun SongRow(song: Song, active: Boolean, index: Int, count: Int, showSource: Boo
             supportingContentColor = if (active) scheme.onPrimaryContainer.copy(alpha = .8f) else scheme.onSurfaceVariant),
         leadingContent = { Artwork(song.cover, Modifier.size(48.dp).clip(if (active) CircleShape else MaterialTheme.shapes.medium)) },
         supportingContent = { Text(song.artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        trailingContent = { SongRowStatus(song, showSource) }) {
+        trailingContent = { SongInfoButton(song) }) {
         Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium)
     }
 }
@@ -554,8 +602,7 @@ fun SettingsDrawer(model: MusicViewModel, drawerState: DrawerState, close: () ->
             Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(onClick = { settingsExpanded = !settingsExpanded },
                 modifier = Modifier.semantics { stateDescription = if (settingsExpanded) "已展开" else "已收起" },
-                shapes = ListItemDefaults.segmentedShapes(0, if (settingsExpanded) 2 else 1)
-                    .copy(shape = segmentedOuterShape(0, if (settingsExpanded) 2 else 1)),
+                shapes = ListItemDefaults.segmentedShapes(0, 1).copy(shape = outerCornerShape),
                 colors = ListItemDefaults.segmentedColors(containerColor = scheme.surfaceContainerHigh),
                 leadingContent = { DrawerActionIcon(Icons.Rounded.Settings, scheme.primaryContainer, scheme.onPrimaryContainer) },
                 supportingContent = { Text("${when (model.theme) { "light" -> "浅色"; "dark" -> "深色"; else -> "跟随系统" }} · ${model.playerStyleMode.label}",
@@ -564,11 +611,11 @@ fun SettingsDrawer(model: MusicViewModel, drawerState: DrawerState, close: () ->
                 Text("设置", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
             AnimatedVisibility(settingsExpanded) {
-            Surface(shape = segmentedOuterShape(1, 2), color = scheme.surfaceContainer) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                FloatingLyricsEntry(model) { close(); model.page = Page.FloatingLyrics }
+            Column(Modifier.padding(vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                 DrawerPreferences(model)
-            }
+                SettingsGroup("歌词") {
+                    FloatingLyricsEntry(model) { close(); model.page = Page.FloatingLyrics }
+                }
             }
             }
             }
@@ -581,66 +628,56 @@ fun SettingsDrawer(model: MusicViewModel, drawerState: DrawerState, close: () ->
 @UnstableApi
 @Composable
 private fun DrawerPreferences(model: MusicViewModel) {
-    Text("外观", Modifier.padding(horizontal = 12.dp), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-    val options = listOf("system" to "跟随系统", "light" to "浅色", "dark" to "深色")
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
-        options.forEachIndexed { index, (key, title) ->
-            ToggleButton(checked = model.theme == key, onCheckedChange = { model.setAppearance(key) },
-                modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                shapes = when (index) {
-                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                }) { Text(title, maxLines = 1) }
-        }
+    var selector by rememberSaveable { mutableStateOf<String?>(null) }
+    val themes = listOf("system", "light", "dark")
+    val themeNames = listOf("跟随系统", "浅色", "深色")
+    val shapes = listOf("fixed", "perSong", "cycle")
+    val shapeNames = listOf("固定", "每首歌", "轮换")
+    SettingsGroup("界面样式") {
+        SettingsRow(Icons.Rounded.DarkMode, "主题", themeNames.getOrElse(themes.indexOf(model.theme)) { "跟随系统" }) { selector = "theme" }
+        val coverMode = shapeNames.getOrElse(shapes.indexOf(model.coverShapeMode)) { "每首歌" }
+        val summary = model.playerStyleMode.label + if (model.playerStyleMode != PlayerStyleMode.Default) " · $coverMode" else ""
+        SettingsRow(Icons.Rounded.ViewCarousel, "播放页样式与封面", summary) { selector = "style" }
     }
-    Text("播放页样式", Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp),
-        style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PlayerStylePreview(false, !model.boldPlayer, { model.setPlayerStyle(PlayerStyleMode.Default) }, Modifier.weight(1f))
-        PlayerStylePreview(true, model.boldPlayer, { model.setPlayerStyle(PlayerStyleMode.Bold) }, Modifier.weight(1f),
-            shapeIndex = model.coverShapeIndex)
+    SettingsGroup("播放显示") {
+        SettingsToggle(Icons.Rounded.Palette, "播放页跟随系统取色", model.playerSystemColors, change = model::updatePlayerSystemColors)
+        SettingsToggle(Icons.Rounded.Subtitles, "封面底部双行歌词", model.coverLyrics, change = model::updateCoverLyrics)
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
-        PlayerStyleMode.entries.forEachIndexed { index, mode ->
-            ToggleButton(checked = model.playerStyleMode == mode, onCheckedChange = { model.setPlayerStyle(mode) },
-                modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                shapes = when (index) {
-                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                    PlayerStyleMode.entries.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                }) { Text(mode.label, maxLines = 1) }
-        }
-    }
-    if (model.playerStyleMode != PlayerStyleMode.Default) {
-        Text("封面形状", Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp),
-            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-        val shapes = listOf("fixed" to "固定", "perSong" to "每首歌", "cycle" to "轮换")
-        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
-            shapes.forEachIndexed { index, (key, label) ->
-                ToggleButton(checked = model.coverShapeMode == key, onCheckedChange = { model.selectCoverShapeMode(key) },
-                    modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                    shapes = when (index) {
-                        0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        shapes.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                    }) { Text(label, maxLines = 1) }
+    SettingsGroup("音质") { QualityPreferences(model.settings) }
+    when (selector) {
+        "theme" -> SettingsChoiceSheet("主题", themeNames, themes.indexOf(model.theme), { selector = null }) { model.setAppearance(themes[it]) }
+        "style" -> SettingsSheet("播放页样式与封面", { selector = null }) { _ ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PlayerStylePreview(false, model.playerStyleMode == PlayerStyleMode.Default,
+                    { model.setPlayerStyle(PlayerStyleMode.Default) }, Modifier.weight(1f))
+                PlayerStylePreview(true, model.playerStyleMode == PlayerStyleMode.Bold,
+                    { model.setPlayerStyle(PlayerStyleMode.Bold) }, Modifier.weight(1f), shapeIndex = model.coverShapeIndex)
             }
-        }
-        if (model.coverShapeMode == "fixed") {
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp)
-                .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                coverPolygons.forEachIndexed { index, polygon ->
-                    val selected = model.coverFixedShapeIndex == index
-                    Box(Modifier.size(44.dp).clip(MorphShape(polygon))
-                        .background(if (selected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceContainerHighest)
-                        .clickable { model.selectFixedCoverShape(index) })
+            SettingsChoices(PlayerStyleMode.entries.map { it.label }, model.playerStyleMode.ordinal) {
+                model.setPlayerStyle(PlayerStyleMode.entries[it])
+            }
+            AnimatedVisibility(model.playerStyleMode != PlayerStyleMode.Default) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("封面形状", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    SettingsChoices(shapeNames, shapes.indexOf(model.coverShapeMode)) {
+                        model.selectCoverShapeMode(shapes[it])
+                    }
+                    AnimatedVisibility(model.coverShapeMode == "fixed") {
+                        FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            coverPolygons.forEachIndexed { index, polygon ->
+                                val selected = model.coverFixedShapeIndex == index
+                                FilledTonalIconButton(onClick = { model.selectFixedCoverShape(index) },
+                                    modifier = Modifier.size(48.dp).semantics { role = Role.RadioButton; this.selected = selected },
+                                    shape = MorphShape(polygon),
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                    Icon(if (selected) Icons.Rounded.Check else Icons.Rounded.MusicNote, "封面形状 ${index + 1}", Modifier.size(20.dp))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -650,7 +687,7 @@ private fun DrawerPreferences(model: MusicViewModel) {
 @Composable
 private fun DrawerActionIcon(icon: ImageVector, background: Color, foreground: Color) {
     Surface(shape = CircleShape, color = background, contentColor = foreground) {
-        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(24.dp)) }
+        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Icon(icon, null, Modifier.size(22.dp)) }
     }
 }
 

@@ -63,14 +63,7 @@ internal fun MediaOutputSheet(playing: Boolean, onPlay: () -> Unit, onPrevious: 
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = container,
         properties = ModalBottomSheetProperties(isAppearanceLightStatusBars = scheme.surface.luminance() > .5f,
             isAppearanceLightNavigationBars = container.luminance() > .5f)) {
-        val view = LocalView.current
-        SideEffect {
-            (view.parent as? DialogWindowProvider)?.window?.let {
-                it.navigationBarColor = android.graphics.Color.TRANSPARENT
-                it.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
-                it.isNavigationBarContrastEnforced = false
-            }
-        }
+        SheetSystemBars(container)
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp)
             .testTag("media-output-sheet"), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -91,8 +84,7 @@ internal fun MediaOutputSheet(playing: Boolean, onPlay: () -> Unit, onPrevious: 
                     }
                 }
             }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 360.dp)
-                .scrollViewport(),
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 360.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 itemsIndexed(output.devices, key = { _, device -> device.id }) { index, device ->
                     val active = output.selection.actualId == device.id

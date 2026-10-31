@@ -120,15 +120,30 @@ class NeteaseApi(private val readSession: () -> String, private val saveSession:
     fun radio() = (request("/v1/radio/get", mapOf("limit" to 3)).optJSONArray("data") ?: JSONArray()).objects().map(::parseSong)
     fun qrKey() = request("/login/qrcode/unikey", mapOf("type" to 3)).getString("unikey")
     fun qrStatus(key: String) = request("/login/qrcode/client/login", mapOf("key" to key, "type" to 3), check = false).optInt("code")
-    fun stream(id: Long): String {
-        val item = request("/song/enhance/player/url/v1", mapOf("ids" to "[$id]", "level" to "standard", "encodeType" to "mp3"), eapi = true)
+    fun artistSongs(id: Long): List<Song> = (request("/v1/artist/$id").optJSONArray("hotSongs") ?: JSONArray()).objects().map(::parseSong)
+    fun artistImage(id: Long): String {
+        val artist = request("/artist/head/info/get", mapOf("id" to id)).optJSONObject("data")?.optJSONObject("artist") ?: return ""
+        // The cover is intended for the header; do not stretch a fallback avatar across it.
+        return artist.optString("cover").replaceFirst("http://", "https://").takeIf { it.startsWith("https://") }.orEmpty()
+    }
+    fun artistAlbums(id: Long, offset: Int): Pair<List<ArtistAlbum>, Boolean> {
+        val json = request("/artist/albums/$id", mapOf("limit" to 30, "offset" to offset, "total" to true))
+        return (json.optJSONArray("hotAlbums") ?: JSONArray()).objects().map {
+            ArtistAlbum(it.getLong("id"), it.optString("name"), it.optString("picUrl").replace("http://", "https://"),
+                it.optLong("publishTime").takeIf { time -> time > 0 }?.let { time -> java.text.SimpleDateFormat("yyyy", java.util.Locale.ROOT).format(java.util.Date(time)) }.orEmpty())
+        } to json.optBoolean("more")
+    }
+    fun albumSongs(id: Long): List<Song> = (request("/v1/album/$id").optJSONArray("songs") ?: JSONArray()).objects().map(::parseSong)
+    fun stream(id: Long): String = streamInfo(id, "standard").url
+    fun streamInfo(id: Long, level: String): StreamInfo {
+        val item = request("/song/enhance/player/url/v1", mapOf("ids" to "[$id]", "level" to level, "encodeType" to "flac"), eapi = true)
             .optJSONArray("data")?.optJSONObject(0) ?: throw IOException("歌曲暂时没有可用音源")
         if (!item.isNull("freeTrialInfo")) throw IOException("这首歌曲当前仅提供试听，请确认账号的播放权益")
         val url = item.optString("url").takeUnless { it.isBlank() || it == "null" }
             ?: throw IOException("这首歌曲暂不可播放，请确认账号权益或版权地区")
         val secure = url.replaceFirst("http://", "https://")
         require(URI(secure).scheme == "https") { "播放地址格式异常" }
-        return secure
+        return StreamInfo(secure, item.optString("level"), item.optString("type"), item.optLong("br"), item.optLong("size"))
     }
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8")
 }

@@ -66,7 +66,7 @@ internal fun LocalMusicScrollbar(state: LazyListState, labels: List<String>, hea
             Modifier.align(Alignment.TopEnd).offset { IntOffset(-40.dp.roundToPx(), (fraction * travel).roundToInt()) },
             shape = RoundedCornerShape(16.dp), color = scheme.primaryContainer, contentColor = scheme.onPrimaryContainer
         ) { Text(labels[index], Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = MaterialTheme.typography.titleMedium) }
-        Canvas(Modifier.align(Alignment.CenterEnd).width(48.dp).fillMaxHeight()
+        Canvas(Modifier.align(Alignment.CenterEnd).width(16.dp).fillMaxHeight()
             .onSizeChanged { height = it.height }
             .semantics {
                 contentDescription = "快速滚动歌曲列表"

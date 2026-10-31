@@ -50,6 +50,13 @@ internal class ListeningHistory(context: Context, hasLegacyHistory: Boolean) {
     }
 
     @Synchronized
+    fun updateSong(song: Song) {
+        state.value = state.value.copy(days = state.value.days.mapValues { (_, entries) ->
+            entries.mapValues { (key, heard) -> if (key == song.key) heard.copy(song = song) else heard }
+        })
+        dirty = true; flush()
+    }
+    @Synchronized
     fun record(song: Song, elapsedMs: Long, endTime: Long = System.currentTimeMillis()) {
         if (elapsedMs <= 0) return
         val zone = ZoneId.systemDefault()

@@ -52,20 +52,13 @@ private fun rememberOverlayPermission(controller: FloatingLyricsController): (()
     }
 }
 
-@Composable
-private fun LyricSwitch(checked: Boolean, enabled: Boolean = true, change: ((Boolean) -> Unit)? = null) {
-    Switch(checked, change, enabled = enabled, thumbContent = {
-        Icon(if (checked) Icons.Rounded.Check else Icons.Rounded.Close, null, Modifier.size(SwitchDefaults.IconSize))
-    })
-}
-
 @UnstableApi
 @Composable
 internal fun FloatingLyricsEntry(model: MusicViewModel, open: () -> Unit) {
     val controller = model.getApplication<MusicApplication>().floatingLyrics
     val permission = rememberOverlayPermission(controller)
     val options = controller.options
-    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    Surface(shape = outerCornerShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Row(Modifier.fillMaxWidth().heightIn(min = 84.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f).clickable(onClick = open).padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -79,7 +72,7 @@ internal fun FloatingLyricsEntry(model: MusicViewModel, open: () -> Unit) {
             }
             VerticalDivider(Modifier.height(32.dp))
             Box(Modifier.padding(horizontal = 12.dp)) {
-                LyricSwitch(options.enabled) { enabled ->
+                SettingsSwitch(options.enabled) { enabled ->
                     if (enabled) permission { controller.update(controller.options.copy(enabled = true)) }
                     else controller.update(controller.options.copy(enabled = false))
                 }
@@ -94,19 +87,17 @@ internal fun FloatingLyricsSettingsScreen(model: MusicViewModel, scroll: ScrollS
     val controller = model.getApplication<MusicApplication>().floatingLyrics
     val options = controller.options
     var selector by remember { mutableStateOf<String?>(null) }
-    var menu by remember { mutableStateOf(false) }
-    LaunchedEffect(options.enabled) { if (!options.enabled) { selector = null; menu = false } }
+    LaunchedEffect(options.enabled) { if (!options.enabled) selector = null }
     if (!navigationPreview) DisposableEffect(controller) { onDispose { controller.stopPreview() } }
     Column(Modifier.fillMaxSize()) {
         PageHeader("悬浮歌词", model::back, actions = {
-            Box {
-                IconButton(enabled = options.enabled, onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "更多设置") }
-                DropdownMenu(menu && options.enabled, { menu = false }) {
-                    DropdownMenuItem(enabled = options.enabled, text = { Text("恢复显示设置") }, leadingIcon = { Icon(Icons.Rounded.RestartAlt, null) }, onClick = {
-                        controller.update(FloatingLyricsConfig(enabled = options.enabled, appColors = options.appColors))
-                        menu = false
-                    })
-                }
+            FilledTonalButton(enabled = options.enabled, shape = androidx.compose.foundation.shape.CircleShape,
+                modifier = Modifier.height(48.dp),
+                onClick = { controller.update(FloatingLyricsConfig(enabled = options.enabled, appColors = options.appColors)) },
+                contentPadding = PaddingValues(horizontal = 16.dp)) {
+                Icon(Icons.Rounded.RestartAlt, "恢复默认设置", Modifier.size(24.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("默认")
             }
         })
         Column(Modifier.weight(1f).scrollViewport(16.dp).verticalScroll(scroll)
@@ -114,20 +105,20 @@ internal fun FloatingLyricsSettingsScreen(model: MusicViewModel, scroll: ScrollS
             .padding(horizontal = 16.dp).padding(bottom = contentBottomPadding(model.current != null)),
             verticalArrangement = Arrangement.spacedBy(24.dp)) {
             controller.message?.let { message ->
-                Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Surface(shape = outerCornerShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(message, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         TextButton(enabled = options.enabled, onClick = controller::retry) { Text("重试") }
                     }
                 }
             }
-            LyricSettingsGroup("显示方式") {
-                LyricSettingsRow(Icons.Rounded.ViewCarousel, "歌词样式", if (options.style == FloatingLyricsStyle.Default)
+            SettingsGroup("显示方式") {
+                SettingsRow(Icons.Rounded.ViewCarousel, "歌词样式", if (options.style == FloatingLyricsStyle.Default)
                     "默认歌词 · 在固定位置显示" else "弹幕歌词 · 在屏幕上半区滚动播放", enabled = options.enabled) { selector = "style" }
                 if (options.style == FloatingLyricsStyle.Default) {
-                    LyricSettingsRow(Icons.AutoMirrored.Rounded.Subject, "显示行数", if (options.fixedLines == 1) "一条" else "两条", enabled = options.enabled) { selector = "lines" }
+                    SettingsRow(Icons.AutoMirrored.Rounded.Subject, "显示行数", if (options.fixedLines == 1) "一条" else "两条", enabled = options.enabled) { selector = "lines" }
                 } else {
-                    LyricSettingsToggle(Icons.Rounded.Translate, "显示译文", options.showTranslation, enabled = options.enabled) {
+                    SettingsToggle(Icons.Rounded.Translate, "显示译文", options.showTranslation, enabled = options.enabled) {
                         controller.update(controller.options.copy(showTranslation = it))
                     }
                     LyricsSlider("移动速率", "${"%.1f".format(options.rate)} 倍", options.rate, .5f..2f, enabled = options.enabled) {
@@ -135,14 +126,14 @@ internal fun FloatingLyricsSettingsScreen(model: MusicViewModel, scroll: ScrollS
                     }
                 }
             }
-            LyricSettingsGroup("文字与颜色") {
+            SettingsGroup("文字与颜色") {
                 LyricsSlider("字体大小", "${options.fontSize.roundToInt()} sp", options.fontSize, 12f..32f, steps = 19, enabled = options.enabled) {
                     controller.update(controller.options.copy(fontSize = it.roundToInt().toFloat()))
                 }
                 LyricsSlider("不透明度", "${(options.opacity * 100).roundToInt()}%", options.opacity, .25f..1f, enabled = options.enabled) {
                     controller.update(controller.options.copy(opacity = it))
                 }
-                LyricSettingsRow(Icons.Rounded.Palette, "歌词颜色",
+                SettingsRow(Icons.Rounded.Palette, "歌词颜色",
                     enabled = options.enabled, trailing = { LyricColorSwatch(options.textColor) }) { model.page = Page.LyricColors }
             }
 
@@ -150,49 +141,11 @@ internal fun FloatingLyricsSettingsScreen(model: MusicViewModel, scroll: ScrollS
     }
     if (selector != null && options.enabled) {
         val style = selector == "style"
-        LyricChoiceSheet(if (style) "歌词样式" else "显示行数", if (style) listOf("默认 · 固定显示", "弹幕") else listOf("一条", "两条"),
+        SettingsChoiceSheet(if (style) "歌词样式" else "显示行数", if (style) listOf("默认 · 固定显示", "弹幕") else listOf("一条", "两条"),
             if (style) options.style.ordinal else options.fixedLines - 1, { selector = null }) { index ->
             controller.update(if (style) controller.options.copy(style = FloatingLyricsStyle.entries[index])
                 else controller.options.copy(fixedLines = index + 1))
         }
-    }
-}
-
-@Composable
-internal fun LyricSettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, Modifier.padding(start = 16.dp), style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainer),
-            verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
-    }
-}
-
-@Composable
-internal fun LyricSettingsRow(icon: ImageVector, title: String, description: String? = null, enabled: Boolean = true,
-    trailing: (@Composable () -> Unit)? = null, click: () -> Unit) {
-    Surface(enabled = enabled, color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(4.dp), onClick = click) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(title, style = MaterialTheme.typography.titleMedium)
-                description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            }
-            trailing?.invoke() ?: Icon(Icons.Rounded.ChevronRight, null, Modifier.size(20.dp))
-        }
-    }
-}
-
-@Composable
-private fun LyricSettingsToggle(icon: ImageVector, title: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change).padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-        }
-        LyricSwitch(checked, enabled = enabled)
     }
 }
 
@@ -205,23 +158,5 @@ private fun LyricsSlider(title: String, valueText: String, value: Float, range: 
             Text(valueText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
         Slider(value, enabled = enabled, onValueChange = change, valueRange = range, steps = steps)
-    }
-}
-
-@Composable
-private fun LyricChoiceSheet(title: String, choices: List<String>, selected: Int, dismiss: () -> Unit, change: (Int) -> Unit) {
-    ModalBottomSheet(onDismissRequest = dismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            choices.forEachIndexed { index, label ->
-                Surface(onClick = { change(index); dismiss() }, shape = RoundedCornerShape(24.dp),
-                    color = if (selected == index) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 72.dp).padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        if (selected == index) Icon(Icons.Rounded.Check, "已选择")
-                    }
-                }
-            }
-        }
     }
 }
