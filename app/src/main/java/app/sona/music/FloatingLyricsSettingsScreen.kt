@@ -101,9 +101,15 @@ internal fun FloatingLyricsSettingsScreen(model: MusicViewModel, scroll: ScrollS
             }
         })
         Column(Modifier.weight(1f).scrollViewport(16.dp).verticalScroll(scroll)
-            .graphicsLayer { alpha = if (options.enabled) 1f else .38f }
             .padding(horizontal = 16.dp).padding(bottom = contentBottomPadding(model.current != null)),
             verticalArrangement = Arrangement.spacedBy(24.dp)) {
+            SettingsGroup("歌词内容") {
+                SettingsRow(Icons.Rounded.FilterAlt, "歌词过滤规则", "${controller.filterRules.roles.size} 条角色规则") {
+                    model.page = Page.LyricRules
+                }
+            }
+            Column(Modifier.graphicsLayer { alpha = if (options.enabled) 1f else .38f },
+                verticalArrangement = Arrangement.spacedBy(24.dp)) {
             controller.message?.let { message ->
                 Surface(shape = outerCornerShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -137,6 +143,7 @@ internal fun FloatingLyricsSettingsScreen(model: MusicViewModel, scroll: ScrollS
                     enabled = options.enabled, trailing = { LyricColorSwatch(options.textColor) }) { model.page = Page.LyricColors }
             }
 
+            }
         }
     }
     if (selector != null && options.enabled) {

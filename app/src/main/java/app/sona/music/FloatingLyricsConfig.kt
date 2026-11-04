@@ -74,30 +74,18 @@ internal object DanmakuDefaults {
 internal data class DanmakuCue(val start: Long, val end: Long, val text: String, val translation: String = "")
 
 // Only remove metadata rows; never merge, rewrite or split a sung line.
-private val lyricCredit = Regex(
-    "^(?:作词|作詞|作曲|编曲|編曲|词曲|詞曲|词\\s*[/／]\\s*曲|词|詞|曲|" +
-        "制作人|製作人|制作|製作|配唱(?:制作人|制作|製作人|製作|指导|指導)?|" +
-        "人声(?:制作|编辑|录音)|人聲(?:製作|編輯|錄音)|监制|監製|录音(?:室|师|工程师)?|錄音(?:室|師)?|" +
-        "混音(?:师|工程师)?|混音師|母带(?:工程师|处理)?|母帶|和声(?:编写|编录)?|和聲|" +
-        "演唱|歌手|联合出品|聯合出品|出品方|出品人|出品|发行(?:公司)?|發行|" +
-        "企划|企劃|策划|总策划|总监制|音乐统筹|音乐监制|执行制作|制作统筹|项目统筹|" +
-        "宣传|宣傳|宣传统筹|发行统筹|封面设计|视觉设计|文案|统筹|統籌|推广|推廣|营销|宣发|宣發|" +
-        "版权(?:方|归属)?|版權|音乐制作|音乐发行|商务合作|商业合作|商务联系|" +
-        "lyrics?|composer|arranger|producer|vocal|backing vocals?|written by|composed by|arranged by|produced by|recorded by|mixed by|mastered by|" +
-        "vocal produc(?:er|tion)(?: by)?|vocal director|mixing|mastering|publisher|copyright|OP\\s*[/／]\\s*SP|OP|SP)" +
-        "(?:\\s*[:：].*|\\s+.+|\\s*)$", RegexOption.IGNORE_CASE)
 private val lyricPromotion = Regex(
     "(?:商务合作|商业合作|商务联系|合作邮箱|联系邮箱|投稿邮箱)\\s*[:：]|" +
         "现金激励|流量扶持|(?:音乐人|创作者)招募|未经著作权人许可|未经版权方授权|" +
         "^(?:本歌曲|本作品|此歌曲|此作品).{0,80}(?:出品|发行|版权|授权)", RegexOption.IGNORE_CASE)
 private val lyricContact = Regex("^(?:[\\w.+-]+@[\\w.-]+\\.[A-Za-z]{2,}|(?:https?://|www\\.)\\S+)$", RegexOption.IGNORE_CASE)
 
-internal fun danmakuCues(lines: List<LyricLine>, duration: Long): List<DanmakuCue> {
+internal fun danmakuCues(lines: List<LyricLine>, duration: Long, rules: LyricFilterRules = LyricFilterRules.Default): List<DanmakuCue> {
     val ordered = lines.sortedBy { it.timeMs }
     return ordered.mapIndexedNotNull { index, line ->
         val text = line.text.trim().trim('\uFEFF', '\u200B')
-        if (text.isEmpty() || lyricCredit.matches(text) || lyricPromotion.containsMatchIn(text) || lyricContact.matches(text)) null
+        if (text.isEmpty() || rules.matches(text) || lyricPromotion.containsMatchIn(text) || lyricContact.matches(text)) null
         else DanmakuCue(line.timeMs, ordered.drop(index + 1).firstOrNull { it.timeMs > line.timeMs }?.timeMs
-            ?: duration.takeIf { it > line.timeMs } ?: (line.timeMs + 4000), text, line.translation.trim())
+            ?: duration.takeIf { it > line.timeMs } ?: (line.timeMs + 4000), text, line.translation.trim().takeUnless { rules.matches(it) || lyricPromotion.containsMatchIn(it) || lyricContact.matches(it) }.orEmpty())
     }.distinctBy { it.start to it.text }
 }

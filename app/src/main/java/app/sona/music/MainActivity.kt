@@ -2,14 +2,15 @@ package app.sona.music
 
 import android.content.pm.ActivityInfo
 import android.content.Intent
-import android.content.res.Configuration
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
 
@@ -62,7 +63,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val model: MusicViewModel = viewModel()
-            val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+            // Device orientation may describe the display while an OEM window is still portrait.
+            val landscape = maxWidth > maxHeight
             val expanded = model.playerExpanded && model.current != null
             // The expanded player is the only page allowed to rotate: turning it is what opens
             // desk mode, and every other page stays locked to portrait.
@@ -76,6 +79,7 @@ class MainActivity : ComponentActivity() {
             }
             SonaTheme(model.theme) { dark, scheme ->
                 SonaApp(model, dark, scheme)
+            }
             }
         }
     }

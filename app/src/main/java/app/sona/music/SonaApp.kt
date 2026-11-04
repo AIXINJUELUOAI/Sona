@@ -92,6 +92,7 @@ private fun SonaContent(model: MusicViewModel, dark: Boolean, systemScheme: Colo
             Page.Stats -> ListeningStatsScreen(model, model::back)
             Page.FloatingLyrics -> FloatingLyricsSettingsScreen(model, floatingLyricsScroll, preview)
             Page.LyricColors -> LyricColorsScreen(model, lyricColorsScroll)
+            Page.LyricRules -> LyricRulesScreen(model)
         }
     }
     LaunchedEffect(model.error) {
@@ -253,7 +254,9 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
             }) {
                 val shared = this
                 MaterialTheme(colorScheme = songScheme) {
-                    playerTransition.AnimatedVisibility({ !it }, Modifier.align(Alignment.BottomCenter),
+                    // The outgoing full-screen Surface still receives touches during its fade.
+                    // Give the returning mini player priority so a new tap can reverse the morph.
+                    playerTransition.AnimatedVisibility({ !it }, Modifier.align(Alignment.BottomCenter).zIndex(if (expanded) 0f else 1f),
                         enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
                         MiniPlayer(model, song, Modifier.navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)
                             .testTag("floating-player")

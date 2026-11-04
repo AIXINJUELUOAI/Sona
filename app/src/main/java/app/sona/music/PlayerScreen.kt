@@ -59,6 +59,8 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -79,7 +81,11 @@ fun PlayerScreen(model: MusicViewModel, shared: SharedTransitionScope, visibilit
     coverShape: Shape, styleSwitchEnabled: Boolean) {
     val motion = MaterialTheme.motionScheme
     val scheme = MaterialTheme.colorScheme
-    val headerHeight = 64.dp
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+    val availableHeight = maxHeight - safePadding.calculateTopPadding() - safePadding.calculateBottomPadding()
+    val compactWindow = availableHeight < 664.dp || availableHeight < maxWidth * 1.8f
+    val headerHeight = if (compactWindow) 48.dp else 64.dp
     val headerButtonSize = 48.dp
     val headerContentHeight = maxOf(headerButtonSize, with(LocalDensity.current) {
         MaterialTheme.typography.titleLarge.lineHeight.toDp() + MaterialTheme.typography.bodySmall.lineHeight.toDp()
@@ -140,10 +146,10 @@ fun PlayerScreen(model: MusicViewModel, shared: SharedTransitionScope, visibilit
         Column(Modifier.fillMaxSize().background(scheme.primaryContainer)
             .then(if (lyricsOnScreen) Modifier.backPreviewBackdrop("lyrics-backdrop-player") { dim }
                 else Modifier.testTag("now-playing-page"))
-            .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp)) {
+            .windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = if (compactWindow) 16.dp else 20.dp)) {
             Header(false)
             Box(Modifier.weight(1f)) {
-                NowPlaying(model, shared, visibility, coverShape, boldTitle, headerBottomInset,
+                NowPlaying(model, shared, visibility, coverShape, boldTitle, headerBottomInset, compactWindow,
                     // The seekable/shared animation clocks are not interaction state.
                     // Gate on the actual page and overlays so a finished-looking player stays tappable.
                     canSwitchStyle = styleSwitchEnabled && !lyricsOnScreen && !model.queueVisible && !model.outputVisible)
@@ -153,7 +159,7 @@ fun PlayerScreen(model: MusicViewModel, shared: SharedTransitionScope, visibilit
             enter = EnterTransition.None, exit = ExitTransition.None) {
             val phase = pageMotionProgress()
             Column(Modifier.fillMaxSize().backPreview(backPreview, travel = phase).background(scheme.primaryContainer)
-                .testTag("lyrics-page").windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = 20.dp)) {
+                .testTag("lyrics-page").windowInsetsPadding(WindowInsets.safeDrawing).padding(horizontal = if (compactWindow) 16.dp else 20.dp)) {
                 Header(true)
                 Box(Modifier.weight(1f)) { LyricsContent(model) }
                 Row(Modifier.padding(top = 8.dp, bottom = 16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -166,6 +172,7 @@ fun PlayerScreen(model: MusicViewModel, shared: SharedTransitionScope, visibilit
                 }
             }
         }
+    }
     }
 }
 
@@ -245,7 +252,7 @@ internal fun PlayerTopActions(onOutput: () -> Unit, onQueue: () -> Unit) {
 @UnstableApi
 @Composable
 private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, visibility: AnimatedVisibilityScope, coverShape: Shape,
-    boldTitle: Transition<Boolean>, headerBottomInset: Dp, canSwitchStyle: Boolean) {
+    boldTitle: Transition<Boolean>, headerBottomInset: Dp, compact: Boolean, canSwitchStyle: Boolean) {
     val song = model.current ?: return
     val displayedBold = model.boldPlayer
     val motion = MaterialTheme.motionScheme
@@ -255,17 +262,23 @@ private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, vis
     val playScale by animateFloatAsState(if (playPressed) .96f else 1f,
         motion.fastSpatialSpec(), label = "play-press-scale")
     val timeLineHeight = with(LocalDensity.current) { MaterialTheme.typography.labelLarge.lineHeight.toDp() }
-    val sectionSpacing = 16.dp
     with(shared) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
+            val sectionSpacing = if (compact) 6.dp else 16.dp
+            val bottomPadding = if (compact) 8.dp else 28.dp
+            val modeTopPadding = if (compact) 0.dp else 8.dp
+            val seekHeight = (36.dp + timeLineHeight).coerceAtLeast(SeekControlHeight)
+            // Both control groups keep the established width, shape and relative prominence.
+            // The finite parent reserves them above the already-consumed system-bar insets.
             val controlHeight = ((maxWidth * .9f - 16.dp) / 3 / 1.15f)
-                .coerceAtMost((maxHeight * 0.15f).coerceIn(64.dp, 96.dp))
-            Column(Modifier.fillMaxSize().padding(bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(sectionSpacing)) {
+                .coerceAtMost((maxHeight * .15f).coerceIn(64.dp, 96.dp))
+            Column(Modifier.fillMaxSize().padding(bottom = bottomPadding), verticalArrangement = Arrangement.spacedBy(sectionSpacing)) {
                 SongHero(song, model.position, model.duration, Modifier.weight(1f), buffering = model.buffering, coverShape = coverShape,
-                    classic = !displayedBold, onInfo = { model.showDetails(song) },
+                    classic = !displayedBold, compactWindow = compact,
+                    onInfo = { model.showDetails(song) },
                     classicTopExtent = headerBottomInset,
                     classicBottomExtent = sectionSpacing + SeekControlHeight / 2,
-                    coverLyrics = if (model.coverLyrics && !displayedBold) ({ CoverLyrics(model) }) else null,
+                    coverLyrics = if (model.coverLyrics && !displayedBold) ({ CoverLyrics(model, compact = compact) }) else null,
                     // Outgoing/shared artwork can still be drawn over the mini player.
                     // It must not accept the tap that opens the player again.
                     onCoverClick = if (canSwitchStyle && model.playerStyleMode == PlayerStyleMode.TapToSwitch)
@@ -287,7 +300,7 @@ private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, vis
                             resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(ContentScale.Fit, Alignment.TopStart))
                     })
                 // Both styles reserve the time row so switching never moves the controls.
-                Box(Modifier.fillMaxWidth().height((36.dp + timeLineHeight).coerceAtLeast(48.dp))) {
+                Box(Modifier.fillMaxWidth().height(seekHeight)) {
                     SeekControl(model, Modifier.fillMaxWidth().align(Alignment.TopCenter))
                     androidx.compose.animation.AnimatedVisibility(!model.boldPlayer, modifier = Modifier.align(Alignment.BottomCenter),
                         enter = fadeIn(tween(300)), exit = fadeOut(tween(300))) {
@@ -319,7 +332,7 @@ private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, vis
                 }
                 PlayerModeBar(model.shuffled, model.repeat, model.isLiked(song), { model.setPlaybackMode(it, PlaybackOrigin.OutsideList) },
                     { model.lyricsVisible = true }, model::toggleLike,
-                    Modifier.align(Alignment.CenterHorizontally).padding(top = 8.dp).widthIn(max = 296.dp).fillMaxWidth(0.86f))
+                    Modifier.align(Alignment.CenterHorizontally).padding(top = modeTopPadding).widthIn(max = 296.dp).fillMaxWidth(0.86f))
             }
         }
     }
@@ -332,29 +345,30 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
     coverShape: Shape = MaterialShapes.Cookie9Sided.toShape(), classic: Boolean = false, onCoverClick: (() -> Unit)? = null,
     showMetadata: Boolean = true, coverHorizontalOffset: Dp = 12.dp, showPlaybackTime: Boolean = true,
     boldCoverLift: Dp = 16.dp, boldCoverScale: Float = 1f,
-    compactBoldTitle: Boolean = false, onInfo: (() -> Unit)? = null,
+    compactBoldTitle: Boolean = false, compactWindow: Boolean = false, onInfo: (() -> Unit)? = null,
     classicTopExtent: Dp = 0.dp, classicBottomExtent: Dp = 0.dp,
     coverLyrics: (@Composable () -> Unit)? = null,
     titleTransition: Transition<Boolean> = updateTransition(!classic, label = "hero-title")) {
     val title = remember(song.title) { playerTitle(song.title) }
     val scheme = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
-    val topInset = if (compactBoldTitle) 0.dp else 12.dp
+    val topInset = if (compactBoldTitle || compactWindow) 0.dp else 12.dp
     LookaheadScope {
     val lookahead = this
     BoxWithConstraints(modifier.fillMaxWidth().padding(top = topInset)) {
-        val boldCoverSize = if (compactBoldTitle) (maxWidth * .44f).coerceAtMost(maxHeight * .62f)
+        val boldCoverSize = if (compactWindow) (maxWidth * .48f).coerceAtMost(maxHeight * .50f)
+            else if (compactBoldTitle) (maxWidth * .44f).coerceAtMost(maxHeight * .62f)
             else ((maxWidth * 0.70f).coerceAtMost(maxHeight * 0.58f) * boldCoverScale)
                 .coerceAtMost(maxWidth * 0.70f).coerceAtMost(maxHeight)
-        val lyricSpace = if (classic && coverLyrics != null) 64.dp else 0.dp
-        val coverSize = if (classic) maxWidth.coerceAtMost((maxHeight - maxOf(48.dp, lyricSpace)).coerceAtLeast(1.dp)) else boldCoverSize
+        val lyricSpace = if (classic && coverLyrics != null) (if (compactWindow) 48.dp else 64.dp) else 0.dp
+        val coverSize = if (classic) maxWidth.coerceAtMost((maxHeight - maxOf(if (compactWindow) 8.dp else 48.dp, lyricSpace)).coerceAtLeast(1.dp)) else boldCoverSize
         // Centre the whole group between visible header content and the seek track, including their layout insets.
         val coverTop = if (classic) ((maxHeight + classicBottomExtent - topInset - classicTopExtent - coverSize - lyricSpace) / 2)
             .coerceAtLeast(0.dp) else 0.dp
         val metaWidth = (maxWidth - boldCoverSize - 8.dp).coerceAtLeast(96.dp)
         // The landscape text group has its own column, so four-character titles can stay large.
         val titleFraction = when {
-            compactBoldTitle -> 1f
+            compactBoldTitle || compactWindow -> 1f
             title.isShortCjk -> 0.70f
             // Seven-character titles keep the 4+3 break but size like five columns, matching 8-10-character titles.
             title.boldColumns == 4 -> 0.80f
@@ -362,8 +376,8 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
         }
         // Restore the portrait title canvas independently of the cover's height.
         // Landscape measures its title beside the cover in the grouped layout below.
-        val titleMaxFont = (maxWidth.value * if (compactBoldTitle) 0.26f else 0.28f)
-            .coerceAtMost(if (compactBoldTitle) 102f else 110f).sp
+        val titleMaxFont = (maxWidth.value * if (compactWindow) .24f else if (compactBoldTitle) .26f else .28f)
+            .coerceIn(24f, if (compactWindow) 80f else if (compactBoldTitle) 102f else 110f).sp
         val titleHeight = with(LocalDensity.current) { (titleMaxFont.value * 2.5f).sp.toDp() }
             .coerceAtMost(maxHeight * 0.78f)
         // Keep the existing CJK breaks and allow mixed-language names to wrap in the safe area.
@@ -386,10 +400,10 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
             modifier = modifier,
             enter = EnterTransition.None, exit = ExitTransition.None) {
         BasicText(title.boldText, modifier = titleModifier(this).then(if (onInfo != null) Modifier.clickable(onClick = onInfo) else Modifier)
-            .then(if (compactBoldTitle) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
+            .then(if (compactBoldTitle || compactWindow) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
             .then(if (compactBoldTitle) Modifier.padding(bottom = 4.dp) else Modifier).testTag("player-title"),
             style = MaterialTheme.typography.displayLarge.copy(color = scheme.primary,
-                platformStyle = if (compactBoldTitle) PlatformTextStyle(includeFontPadding = true)
+                platformStyle = if (compactBoldTitle || compactWindow) PlatformTextStyle(includeFontPadding = true)
                     else MaterialTheme.typography.displayLarge.platformStyle,
                 fontWeight = FontWeight.Black, lineHeight = TextUnit.Unspecified),
             maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis,
@@ -420,7 +434,50 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
             BufferingArtwork(song, buffering, coverShape, Modifier.fillMaxSize())
         }
         }
-        if (compactBoldTitle) {
+        if (compactWindow) {
+            // Stable slots in both styles: removing the bold branch immediately used to destroy
+            // its outgoing shared title. AnimatedVisibility now owns that node's entire lifetime.
+            Layout(modifier = Modifier.fillMaxSize(), content = {
+                Box { Title(Modifier.fillMaxSize()) }
+                Box {
+                    AnimatedVisibility(!classic && showMetadata, enter = fadeIn(tween(300)), exit = fadeOut(tween(300))) {
+                        Metadata(Modifier.fillMaxWidth())
+                    }
+                }
+                Cover(Modifier.animateBounds(lookahead, boundsTransform = { _, _ -> motion.defaultSpatialSpec() }))
+                Box { coverLyrics?.invoke() }
+            }) { children, limits ->
+                val width = limits.maxWidth
+                val height = limits.maxHeight
+                val gap = 8.dp.roundToPx()
+                val boldSide = minOf((width * .48f).roundToInt(), (height * .5f).roundToInt())
+                // Metadata is measured first. The title auto-sizes only inside the remaining height.
+                val metadata = children[1].measure(Constraints(
+                    maxWidth = (width - boldSide - gap).coerceAtLeast(0),
+                    maxHeight = (height * .6f).roundToInt()))
+                val infoHeight = maxOf(boldSide, metadata.height)
+                val titleArea = (height - infoHeight - gap).coerceAtLeast(0)
+                val heading = children[0].measure(Constraints.fixed(width, titleArea))
+                val lyrics = children[3].measure(Constraints(maxWidth = width,
+                    maxHeight = minOf(height, 40.dp.roundToPx())))
+                val lyricHeight = if (coverLyrics != null) lyrics.height + gap else 0
+                val classicSide = minOf(width, (height - lyricHeight).coerceAtLeast(0))
+                val side = if (classic) classicSide else boldSide
+                val artwork = children[2].measure(Constraints.fixed(side, side))
+                layout(width, height) {
+                    // Keep the outgoing heading at its bold bounds until its transition finishes.
+                    heading.placeRelative(0, 0)
+                    metadata.placeRelative(0, height - infoHeight + (infoHeight - metadata.height) / 2)
+                    if (classic) {
+                        val top = ((height - side - lyricHeight) / 2).coerceAtLeast(0)
+                        artwork.placeRelative((width - side) / 2, top)
+                        lyrics.placeRelative(0, top + side + if (lyricHeight > 0) gap else 0)
+                    } else {
+                        artwork.placeRelative(width - side, height - infoHeight + (infoHeight - side) / 2)
+                    }
+                }
+            }
+        } else if (compactBoldTitle) {
             // Wrap the title and metadata together. Bottom alignment brings the cover beside
             // the information group instead of pinning three separate pieces to the pane's corners.
             Row(Modifier.fillMaxWidth().align(Alignment.CenterStart),
@@ -441,8 +498,9 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
             Cover(Modifier.align(if (classic) Alignment.TopCenter else Alignment.BottomEnd)
                 .animateBounds(lookahead, boundsTransform = { _, _ -> motion.defaultSpatialSpec() })
                 .offset(x = if (classic) 0.dp else coverHorizontalOffset, y = coverTop - coverLift).size(coverSize))
-            if (classic && coverLyrics != null) Box(Modifier.align(Alignment.TopCenter).width(coverSize)
-                .offset(y = coverTop + coverSize + 12.dp)) { coverLyrics() }
+            if (classic && coverLyrics != null) Box(Modifier.align(Alignment.TopCenter)
+                .width(if (compactWindow) maxWidth else coverSize)
+                .offset(y = coverTop + coverSize + if (compactWindow) 8.dp else 12.dp)) { coverLyrics() }
         }
     }
     }
@@ -450,21 +508,23 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
 
 @UnstableApi
 @Composable
-internal fun CoverLyrics(model: MusicViewModel, modifier: Modifier = Modifier) {
+internal fun CoverLyrics(model: MusicViewModel, modifier: Modifier = Modifier, compact: Boolean = false) {
     val lines = model.lyrics
     val active = activeLyric(lines, model.position).coerceAtLeast(0)
     val current = lines.getOrNull(active)
     val first = current?.text.orEmpty()
     val second = current?.translation?.takeIf { it.isNotBlank() }
         ?: lines.getOrNull(active + 1)?.text.orEmpty()
-    Column(modifier.fillMaxWidth().height(52.dp), horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
+    Column(modifier.fillMaxWidth().height(if (compact) 40.dp else 52.dp), horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 4.dp, Alignment.CenterVertically)) {
         Text(first, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Start,
-            color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            color = MaterialTheme.colorScheme.primary, style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
         Text(second, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Start,
-            color = MaterialTheme.colorScheme.primary.copy(alpha = .65f), style = MaterialTheme.typography.bodyMedium)
+            color = MaterialTheme.colorScheme.primary.copy(alpha = .65f), style = if (compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium)
     }
 }
+
+private val PlayerModeBarHeight = 58.dp
 
 @Composable
 internal fun PlayerModeBar(shuffled: Boolean, repeat: Int, liked: Boolean, onMode: (PlaybackMode) -> Unit,
@@ -503,7 +563,7 @@ internal fun PlayerModeBar(shuffled: Boolean, repeat: Int, liked: Boolean, onMod
         }
         // The capsule's recipe, wrapped into a circle: track-coloured disc, 5dp inset, glass chip.
         // A glass fill alone would show the page colour through it and read as purple.
-        Surface(onClick = onLyrics, modifier = Modifier.size(58.dp), shape = CircleShape,
+        Surface(onClick = onLyrics, modifier = Modifier.size(PlayerModeBarHeight), shape = CircleShape,
             color = scheme.surfaceContainerLowest.copy(alpha = .7f), contentColor = scheme.primary) {
             Box(Modifier.fillMaxSize().padding(5.dp)
                 .background(scheme.onSurface.copy(alpha = .07f), CircleShape), contentAlignment = Alignment.Center) {

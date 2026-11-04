@@ -24,6 +24,11 @@ class MusicSettings(context: Context) {
     internal var floatingLyrics: FloatingLyricsConfig
         get() = FloatingLyricsConfig.decode(prefs.getString("floating_lyrics", "").orEmpty())
         set(value) { prefs.edit().putString("floating_lyrics", value.bounded().encode()).apply() }
+    internal var lyricFilterRules: LyricFilterRules
+        get() = prefs.getString("lyric_filter_rules", null)?.let {
+            runCatching { LyricFilterRules.decode(it) }.getOrDefault(LyricFilterRules.Default)
+        } ?: LyricFilterRules.Default
+        set(value) { prefs.edit().putString("lyric_filter_rules", value.encode()).apply() }
     private val recentState = MutableStateFlow(recentSongs())
     internal val recentSongsState = recentState.asStateFlow()
     internal val listeningHistory = ListeningHistory(context,

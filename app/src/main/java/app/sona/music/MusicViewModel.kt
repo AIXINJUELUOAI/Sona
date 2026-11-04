@@ -36,7 +36,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
 
-enum class Page { Home, Search, Library, Login, Songs, Local, Daily, Stats, FloatingLyrics, LyricColors }
+enum class Page { Home, Search, Library, Login, Songs, Local, Daily, Stats, FloatingLyrics, LyricColors, LyricRules }
 
 @UnstableApi
 class MusicViewModel(app: Application) : AndroidViewModel(app) {
@@ -657,7 +657,6 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val ids = if (refreshIds) music.favorites.refreshIds(user) else liked
                 if (generation != listGeneration || profile?.id != user.id) return@launch
-                liked = ids
                 favoriteCloudSongs = favoriteCloudSongs.filter { it.id in ids }
                 val known = favoriteCloudSongs.map { it.id }.toSet()
                 for (batch in (ids - known).toList().chunked(100)) {
@@ -820,7 +819,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                 music.favorites.toggle(song)
             }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.message }
+            catch (e: Exception) { error = e.message ?: "收藏未完成，请重试" }
         }
     }
     fun playRadio() {

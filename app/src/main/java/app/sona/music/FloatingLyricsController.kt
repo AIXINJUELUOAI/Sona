@@ -46,6 +46,10 @@ import kotlinx.coroutines.withContext
 internal class FloatingLyricsController(private val app: MusicApplication) {
     var options by mutableStateOf(app.settings.floatingLyrics)
         private set
+    var filterRules by mutableStateOf(app.settings.lyricFilterRules)
+        private set
+    private var loadedLines: List<LyricLine> = emptyList()
+    private var loadedDuration = 0L
     var message by mutableStateOf<String?>(null)
         private set
     var isPreviewing by mutableStateOf(false)
@@ -114,7 +118,7 @@ internal class FloatingLyricsController(private val app: MusicApplication) {
 
     fun detach() {
         player?.removeListener(listener); player = null
-        load?.cancel(); load = null; songKey = null; attemptedKey = null; cues = emptyList()
+        load?.cancel(); load = null; songKey = null; attemptedKey = null; cues = emptyList(); loadedLines = emptyList(); loadedDuration = 0L
         previewUntil = 0; isPreviewing = false; handler.removeCallbacks(previewTimeout)
         clearPause(); trackAppColor(false)
         hide()
@@ -149,6 +153,15 @@ internal class FloatingLyricsController(private val app: MusicApplication) {
         app.settings.floatingLyrics = next
         if (next.enabled) register()
         if (!next.enabled) message = null
+        refresh()
+    }
+    fun updateFilterRules(rules: LyricFilterRules) {
+        app.settings.lyricFilterRules = rules
+        filterRules = rules
+        cues = danmakuCues(loadedLines, loadedDuration, rules)
+        shownCues = null
+        view?.reset()
+        if (loadedLines.isNotEmpty()) message = if (cues.isEmpty()) "当前歌曲没有可显示的同步歌词" else null
         refresh()
     }
     fun retry() { load?.cancel(); cues = emptyList(); attemptedKey = null; message = null; refresh() }
@@ -207,7 +220,7 @@ internal class FloatingLyricsController(private val app: MusicApplication) {
         val current = player?.currentMediaItem?.let(::songFromItem)
         if (current?.key != songKey) {
             clearPause()
-            songKey = current?.key; attemptedKey = null; load?.cancel(); cues = emptyList(); introCue = null; hide(); message = null
+            songKey = current?.key; attemptedKey = null; load?.cancel(); cues = emptyList(); loadedLines = emptyList(); loadedDuration = 0L; introCue = null; hide(); message = null
         }
         val preview = SystemClock.elapsedRealtime() < previewUntil
         if ((options.enabled || preview) && !Settings.canDrawOverlays(app)) {
@@ -225,7 +238,9 @@ internal class FloatingLyricsController(private val app: MusicApplication) {
                     }
                     if (songKey != current.key) return@launch
                     val duration = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: current.duration
-                    cues = danmakuCues(lines, duration)
+                    loadedLines = lines
+                    loadedDuration = duration
+                    cues = danmakuCues(lines, duration, filterRules)
                     message = if (cues.isEmpty()) "当前歌曲没有可显示的同步歌词" else null
                     refresh()
                 } catch (e: CancellationException) { throw e }

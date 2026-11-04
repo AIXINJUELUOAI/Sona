@@ -40,17 +40,20 @@ internal fun ListeningStatsScreen(model: MusicViewModel, back: () -> Unit) {
     val total = days.sumOf { it.milliseconds }
     val active = days.count { it.milliseconds > 0 }
     val known = remember(model.localSongs, model.recent) { (model.localSongs + model.recent).associateBy { it.key } }
-    val top = remember(history, today, window, known) { history.topHeard(today, window, known, 5) }
+    val top = remember(history, today, window, known) { history.topHeard(today, window, known, 50) }
+    val topSongs = remember(top) { top.map { it.song } }
+    val source = "stats:$today:$window"
     Column(Modifier.fillMaxSize()) {
-        PageHeader("听歌统计", back, subtitle = "本机记录 · 保留最近 35 天")
+        PageHeader("听歌统计", back)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = contentBottomPadding(model.current != null)),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             SummaryCard(if (range == 0) "本周" else "近 30 天", total, total / window, active)
             RangeToggle(range) { range = it }
             ChartCard(days, range == 0)
-            if (top.isNotEmpty()) TopSongsCard(top) { index ->
-                model.play(top.map { it.song }, index, source = "stats:$today:$window")
+            if (top.isNotEmpty()) TopSongsCard(top.take(20),
+                onViewAll = if (top.size > 20) ({ model.openSongs("常听歌曲", topSongs, source) }) else null) { index ->
+                model.play(topSongs, index, source = source)
             }
         }
     }
@@ -107,12 +110,15 @@ private fun ChartCard(days: List<ListeningDay>, labelled: Boolean) {
 }
 
 @Composable
-private fun TopSongsCard(entries: List<HeardEntry>, onPlay: (Int) -> Unit) {
+private fun TopSongsCard(entries: List<HeardEntry>, onViewAll: (() -> Unit)?, onPlay: (Int) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(28.dp), color = scheme.surfaceContainerHigh, contentColor = scheme.onSurface) {
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-            Text("常听歌曲", Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = scheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("常听歌曲", Modifier.weight(1f).padding(vertical = 8.dp),
+                    style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = scheme.onSurfaceVariant)
+                onViewAll?.let { TextButton(onClick = it, shapes = ButtonDefaults.shapes()) { Text("查看全部") } }
+            }
             entries.forEachIndexed { index, entry ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onPlay(index) }
                     .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {

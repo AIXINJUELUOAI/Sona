@@ -1,6 +1,7 @@
 package app.sona.music
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
@@ -12,20 +13,26 @@ import kotlinx.coroutines.withContext
 internal class MusicFavorites(private val app: MusicApplication) {
     var profile by mutableStateOf<Profile?>(null)
         private set
-    var cloud by mutableStateOf(emptySet<Long>())
-        private set
+    private var confirmedCloud by mutableStateOf(emptySet<Long>())
+    private class PendingFavorite(val liked: Boolean)
+    private val pendingCloud = mutableStateMapOf<Long, PendingFavorite>()
+    val cloud: Set<Long>
+        get() = if (pendingCloud.isEmpty()) confirmedCloud else confirmedCloud.toMutableSet().apply {
+            pendingCloud.forEach { (id, request) -> if (request.liked) add(id) else remove(id) }
+        }
     var local by mutableStateOf(app.settings.localFavorites())
-    var changing by mutableStateOf(false)
-        private set
+    val changing: Boolean get() = pendingCloud.isNotEmpty()
     private var loadedFor: Long? = null
     private var generation = 0
     private val mutex = Mutex()
 
     fun updateProfile(user: Profile?) {
-        if (user == null || profile?.id != user.id) { generation++; loadedFor = null; cloud = emptySet() }
+        if (user == null || profile?.id != user.id) {
+            generation++; loadedFor = null; confirmedCloud = emptySet(); pendingCloud.clear()
+        }
         profile = user
     }
-    fun replaceCloud(ids: Set<Long>) { cloud = ids; loadedFor = profile?.id }
+    fun replaceCloud(ids: Set<Long>) { confirmedCloud = ids; loadedFor = profile?.id }
     fun isLiked(song: Song) = if (song.isLocal) song.key in local else song.id in cloud
 
     suspend fun refresh(force: Boolean = true) = mutex.withLock {
@@ -48,32 +55,48 @@ internal class MusicFavorites(private val app: MusicApplication) {
         cloud
     }
 
-    suspend fun toggle(song: Song): Boolean = mutex.withLock {
-        changing = true
-        try {
-            if (song.isLocal) {
-                val next = !isLiked(song)
+    suspend fun toggle(song: Song): Boolean {
+        if (song.isLocal) {
+            val previous = local
+            val next = !isLiked(song)
+            local = if (next) local + song.key else local - song.key
+            try {
                 app.settings.setLocalFavorite(song, next)
-                local = app.settings.localFavorites()
-                return@withLock next
+            } catch (e: Exception) {
+                local = previous
+                throw e
             }
-            check(app.settings.cookie.isNotBlank()) { "请先在 Sona 中登录网易云账号" }
-            var start = generation
-            val user = profile ?: withContext(Dispatchers.IO) { app.api.profile() }
+            return next
+        }
+        check(app.settings.cookie.isNotBlank()) { "请先在 Sona 中登录网易云账号" }
+        val user = profile ?: mutex.withLock {
+            val start = generation
+            val loaded = profile ?: withContext(Dispatchers.IO) { app.api.profile() }
                 ?: error("请先在 Sona 中登录网易云账号")
             check(generation == start) { "账号已切换，请重试" }
-            updateProfile(user)
-            start = generation
-            if (loadedFor != user.id) {
-                val ids = withContext(Dispatchers.IO) { app.api.liked(user.id) }
+            updateProfile(loaded)
+            loaded
+        }
+        val start = generation
+        val request = PendingFavorite(!isLiked(song))
+        // Publish before waiting for network work; refreshes keep the latest pending choice visible.
+        pendingCloud[song.id] = request
+        try {
+            return mutex.withLock {
                 check(generation == start && profile?.id == user.id) { "账号已切换，请重试" }
-                replaceCloud(ids)
+                if (loadedFor != user.id) {
+                    val ids = withContext(Dispatchers.IO) { app.api.liked(user.id) }
+                    check(generation == start && profile?.id == user.id) { "账号已切换，请重试" }
+                    replaceCloud(ids)
+                }
+                withContext(Dispatchers.IO) { app.api.like(song.id, request.liked, user.id) }
+                check(generation == start && profile?.id == user.id) { "账号已切换，请重试" }
+                confirmedCloud = if (request.liked) confirmedCloud + song.id else confirmedCloud - song.id
+                request.liked
             }
-            val next = song.id !in cloud
-            withContext(Dispatchers.IO) { app.api.like(song.id, next, user.id) }
-            check(generation == start && profile?.id == user.id) { "账号已切换，请重试" }
-            replaceCloud(if (next) cloud + song.id else cloud - song.id)
-            next
-        } finally { changing = false }
+        } finally {
+            // An older result must not clear a newer click; failure reveals the confirmed state.
+            if (pendingCloud[song.id] === request) pendingCloud.remove(song.id)
+        }
     }
 }
