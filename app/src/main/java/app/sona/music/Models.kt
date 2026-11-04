@@ -75,6 +75,7 @@ data class PlayerTitle(val main: String, val version: String = "") {
     val isLongCjk: Boolean get() = characters.size > 6 && isCjk
     val boldColumns: Int? get() = if (!isCjk) null else when (characters.size) {
         4 -> 2
+        5 -> 3
         6 -> 3
         7 -> 4
         in 8..10 -> 5

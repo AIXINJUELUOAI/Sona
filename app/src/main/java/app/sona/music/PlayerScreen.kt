@@ -29,6 +29,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.luminance
@@ -262,6 +264,9 @@ private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, vis
     val motion = MaterialTheme.motionScheme
     val scheme = MaterialTheme.colorScheme
     val playInteraction = remember { MutableInteractionSource() }
+    val prevInteraction = remember { MutableInteractionSource() }
+    val nextInteraction = remember { MutableInteractionSource() }
+    val haptics = LocalHapticFeedback.current
     val playPressed by playInteraction.collectIsPressedAsState()
     val playScale by animateFloatAsState(if (playPressed) .96f else 1f,
         motion.fastSpatialSpec(), label = "play-press-scale")
@@ -290,6 +295,30 @@ private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, vis
             val contentHeight = (maxHeight - footerHeight).coerceAtLeast(0.dp)
             val contentInset = if (compact) ((contentHeight - maxWidth) / 2)
                 .coerceIn(sectionSpacing, sectionSpacing * 1.5f) else 0.dp
+            // Press feedback on the transport: the touched key gathers width while the other two
+            // give way, and its corners tighten. Both follow the finger, so nothing lags the audio.
+            val prevPressed by prevInteraction.collectIsPressedAsState()
+            val nextPressed by nextInteraction.collectIsPressedAsState()
+            // Hold the pressed shape for a beat after release so a quick tap still reads as a
+            // deliberate press instead of a blink.
+            val prevLatched = pressLatch(prevPressed)
+            val nextLatched = pressLatch(nextPressed)
+            val playLatched = pressLatch(playPressed)
+            val anyTransportPressed = prevLatched || nextLatched || playLatched
+            val weightSpec = motion.fastSpatialSpec<Float>()
+            val prevWeight by animateFloatAsState(
+                if (prevLatched) 1.12f else if (anyTransportPressed) .9f else 1f, weightSpec, label = "prev-weight")
+            val playWeight by animateFloatAsState(
+                if (playLatched) 1.12f else if (anyTransportPressed) .9f else 1f, weightSpec, label = "play-weight")
+            val nextWeight by animateFloatAsState(
+                if (nextLatched) 1.12f else if (anyTransportPressed) .9f else 1f, weightSpec, label = "next-weight")
+            val cornerSpec = motion.fastSpatialSpec<Dp>()
+            val prevCorner by animateDpAsState(
+                if (prevLatched) controlHeight * .26f else controlHeight * .5f, cornerSpec, label = "prev-corner")
+            val playCorner by animateDpAsState(
+                if (playLatched) controlHeight * .26f else controlHeight * .5f, cornerSpec, label = "play-corner")
+            val nextCorner by animateDpAsState(
+                if (nextLatched) controlHeight * .26f else controlHeight * .5f, cornerSpec, label = "next-corner")
             Column(Modifier.fillMaxSize().padding(bottom = bottomPadding)) {
                 SongHero(song, model.position, model.duration, Modifier.weight(1f).padding(vertical = contentInset),
                     buffering = model.buffering, coverShape = coverShape, classic = !displayedBold, compactWindow = compact,
@@ -334,19 +363,26 @@ private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, vis
                 Spacer(Modifier.height(sectionSpacing))
                 Row(Modifier.width(controlWidth).align(Alignment.CenterHorizontally).height(controlHeight),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalIconButton(onClick = model::previous, shape = CircleShape, modifier = Modifier.weight(1f).height(controlHeight),
+                    FilledTonalIconButton(onClick = model::previous, shape = RoundedCornerShape(prevCorner),
+                        interactionSource = prevInteraction,
+                        modifier = Modifier.weight(prevWeight).height(controlHeight),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = scheme.primary,
                             contentColor = scheme.onPrimary)) { Icon(Icons.Rounded.SkipPrevious, "上一首", Modifier.size(skipIconSize)) }
-                    FilledIconButton(onClick = model::togglePlay, shape = CircleShape, interactionSource = playInteraction,
+                    FilledIconButton(onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                        model.togglePlay()
+                    }, shape = RoundedCornerShape(playCorner), interactionSource = playInteraction,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = scheme.tertiaryFixedDim,
                             contentColor = scheme.onTertiaryFixed),
-                        modifier = Modifier.weight(1f).height(controlHeight).graphicsLayer { scaleX = playScale; scaleY = playScale }
+                        modifier = Modifier.weight(playWeight).height(controlHeight).graphicsLayer { scaleX = playScale; scaleY = playScale }
                             .sharedBounds(rememberSharedContentState("play-button"), visibility, boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() })) {
                         Icon(if (model.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (model.playing) "暂停" else "播放", Modifier.size(playIconSize))
                     }
-                    FilledTonalIconButton(onClick = model::next, shape = CircleShape, modifier = Modifier.weight(1f).height(controlHeight),
+                    FilledTonalIconButton(onClick = model::next, shape = RoundedCornerShape(nextCorner),
+                        interactionSource = nextInteraction,
+                        modifier = Modifier.weight(nextWeight).height(controlHeight),
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = scheme.primary,
                             contentColor = scheme.onPrimary)) { Icon(Icons.Rounded.SkipNext, "下一首", Modifier.size(skipIconSize)) }
@@ -360,6 +396,20 @@ private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, vis
             }
         }
     }
+}
+
+/** Keeps a press visible briefly after the finger lifts, then lets the spring return. */
+@Composable
+private fun pressLatch(pressed: Boolean, holdMillis: Long = 140L): Boolean {
+    var latched by remember { mutableStateOf(pressed) }
+    LaunchedEffect(pressed) {
+        if (pressed) latched = true
+        else {
+            delay(holdMillis)
+            latched = false
+        }
+    }
+    return latched
 }
 
 @Composable
@@ -393,6 +443,9 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
         // The landscape text group has its own column, so four-character titles can stay large.
         val titleFraction = when {
             compactBoldTitle -> 1f
+            // A forced two-line break sizes itself from the column count, so the compact layout
+            // can hand it the whole width instead of the short-title 70%.
+            compactWindow && title.boldColumns != null -> 1f
             title.isShortCjk -> 0.70f
             // Seven-character titles keep the 4+3 break but size like five columns, matching 8-10-character titles.
             title.boldColumns == 4 -> 0.80f
@@ -400,10 +453,21 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
         }
         // Restore the portrait title canvas independently of the cover's height.
         // Landscape measures its title beside the cover in the grouped layout below.
-        val titleMaxFont = if (compactWindow) minOf(maxWidth.value * .26f, 88f,
-            with(LocalDensity.current) { (maxHeight * .34f).toSp().value }).coerceAtLeast(24f).sp
-            else (maxWidth.value * if (compactBoldTitle) .26f else .28f)
+        // A broken title may run under the compact cover, so its size only has to keep the last
+        // line mostly visible rather than the whole width; the cover overlaps it from the right.
+        val compactCoverSide = if (compactWindow) minOf(maxWidth * .56f, maxHeight * .60f) else 0.dp
+        val compactColumns = if (compactWindow) title.boldColumns else null
+        val titleMaxFont = when {
+            compactColumns != null -> {
+                val visible = (maxWidth - compactCoverSide * .55f).coerceAtLeast(24.dp)
+                minOf(maxWidth.value * .30f, visible.value / compactColumns, maxHeight.value * .26f)
+                    .coerceAtLeast(24f).sp
+            }
+            compactWindow -> minOf(maxWidth.value * .28f,
+                with(LocalDensity.current) { (maxHeight * .40f).toSp().value }).coerceAtLeast(24f).sp
+            else -> (maxWidth.value * if (compactBoldTitle) .26f else .28f)
                 .coerceIn(24f, if (compactBoldTitle) 102f else 110f).sp
+        }
         val titleHeight = with(LocalDensity.current) { (titleMaxFont.value * 2.5f).sp.toDp() }
             .coerceAtMost(maxHeight * 0.78f)
         // Keep the existing CJK breaks and allow mixed-language names to wrap in the safe area.
@@ -478,13 +542,12 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
                     (width - 96.dp.roundToPx() - gap).coerceAtLeast(0))
                 val metadata = children[1].measure(Constraints(
                     maxWidth = (width - boldSide - gap).coerceAtLeast(0), maxHeight = height))
-                val lowerHeight = maxOf(boldSide, metadata.height)
-                val titleRoom = (height - lowerHeight - gap).coerceAtLeast(0)
-                // Bound the title so it leaves room for both the cover and bottom-aligned metadata.
+                // Bold keeps the full-screen anchoring: the cover sits on the bottom edge and the
+                // title's last line runs under it, so the title is not squeezed into the leftover
+                // height the cover leaves behind.
+                val titleRoom = (if (classic) height - maxOf(boldSide, metadata.height) - gap
+                    else height - metadata.height - gap).coerceAtLeast(0)
                 val heading = children[0].measure(Constraints(maxWidth = (width * titleFraction).roundToInt(), maxHeight = titleRoom))
-                val titleGap = if (heading.height > 0) minOf(gap, (height - lowerHeight - heading.height).coerceAtLeast(0)) else 0
-                val boldHeight = heading.height + titleGap + lowerHeight
-                val boldTop = ((height - boldHeight) / 2).coerceAtLeast(0)
 
                 val hasLyrics = coverLyrics != null
                 val lyricHeight = if (hasLyrics) children[3].maxIntrinsicHeight(width) else 0
@@ -511,7 +574,7 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
                 val classicTop = ((height - classicHeight + centreOffset) / 2)
                     .coerceIn(0, (height - classicHeight).coerceAtLeast(0))
                 layout(width, height) {
-                    heading.placeRelative(0, boldTop)
+                    heading.placeRelative(0, 0)
                     // Match the full-screen BottomStart anchor without moving the title or cover.
                     metadata.placeRelative(0, height - metadata.height)
                     if (classic) {
@@ -524,7 +587,7 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
                             lyrics.placeRelative(left, classicTop + side + lyricGap)
                         }
                     } else {
-                        artwork.placeRelative(width - side, boldTop + boldHeight - side)
+                        artwork.placeRelative(width - side, (height - side).coerceAtLeast(0))
                     }
                 }
             }
