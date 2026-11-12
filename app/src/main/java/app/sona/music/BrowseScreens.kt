@@ -638,6 +638,7 @@ private fun DrawerPreferences(model: MusicViewModel) {
         val coverMode = shapeNames.getOrElse(shapes.indexOf(model.coverShapeMode)) { "每首歌" }
         val summary = model.playerStyleMode.label + if (model.playerStyleMode != PlayerStyleMode.Default) " · $coverMode" else ""
         SettingsRow(Icons.Rounded.ViewCarousel, "播放页样式与封面", summary) { selector = "style" }
+        SettingsToggle(Icons.Rounded.Animation, "启用更高动画效果", model.richMotion, change = model::updateRichMotion)
     }
     SettingsGroup("播放显示") {
         SettingsToggle(Icons.Rounded.Palette, "播放页跟随系统取色", model.playerSystemColors, change = model::updatePlayerSystemColors)

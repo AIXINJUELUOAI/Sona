@@ -165,6 +165,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     var queueVisible by mutableStateOf(false)
     var outputVisible by mutableStateOf(false)
     var theme by mutableStateOf(settings.theme)
+    var richMotion by mutableStateOf(settings.richMotion)
+        private set
     var coverLyrics by mutableStateOf(settings.coverLyrics)
         private set
     var playerSystemColors by mutableStateOf(settings.playerSystemColors)
@@ -458,7 +460,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         if (queue.isEmpty()) return
         val pending = queue.drop(queueIndex + 1).take(10).map { it.cover }
             .filter { it.isNotBlank() && prefetchedCovers.add(it) }
-        if (pending.isNotEmpty()) prefetchArtwork(getApplication<Application>(), pending)
+        if (pending.isEmpty()) return
+        val app = getApplication<Application>()
+        prefetchArtwork(app, pending)
+        // Warm the palettes for the next few covers so a track change already has its target colours.
+        viewModelScope.launch(Dispatchers.IO) {
+            pending.take(4).forEach { url -> coverPaletteSeed(app, "$url:0", url, 0L) }
+        }
     }
     fun forceRefreshLocalMusic() = refreshLocalMusic(force = true)
     fun refreshLocalMusic(force: Boolean = false) {
@@ -977,6 +985,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun setAppearance(value: String) { theme = value; settings.theme = value }
+    fun updateRichMotion(value: Boolean) { richMotion = value; settings.richMotion = value }
     fun updateCoverLyrics(value: Boolean) { coverLyrics = value; settings.coverLyrics = value }
     fun updatePlayerSystemColors(value: Boolean) { playerSystemColors = value; settings.playerSystemColors = value }
     fun setPlayerStyle(value: PlayerStyleMode) {

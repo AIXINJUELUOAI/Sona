@@ -5,6 +5,7 @@ package app.sona.music
 import android.annotation.SuppressLint
 import android.os.Build
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,16 +41,16 @@ fun SonaTheme(appearance: String, content: @Composable (Boolean, ColorScheme) ->
 }
 
 @Composable
-fun rememberCoverScheme(cover: String?, dark: Boolean, fallback: ColorScheme): ColorScheme {
+fun rememberCoverScheme(cover: String?, dark: Boolean, fallback: ColorScheme, fadeMillis: Int = 600): ColorScheme {
     val context = LocalContext.current
     val revision = if (cover?.startsWith("content://media/") == true) localArtworkRevision else 0L
-    val seed by produceState<Int?>(null, cover, revision) {
-        if (cover.isNullOrBlank()) { value = null; return@produceState }
-        value = runCatching {
-            val result = context.imageLoader.execute(artworkRequest(context, cover, revision).size(128).allowHardware(false).build())
-            if (result !is SuccessResult) return@runCatching null
-            withContext(Dispatchers.Default) { coverSeed(result.drawable.toBitmap(128, 128)) }
-        }.getOrNull()
+    val key = cover?.let { "$it:$revision" }
+    // The seed survives a track change, so the palette never snaps back to the system accent while
+    // the next cover decodes. Cached seeds make the switch instant on repeat covers.
+    var seed by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(key, context) {
+        if (key == null) { seed = null; return@LaunchedEffect }
+        coverPaletteSeed(context, key, cover, revision)?.let { seed = it }
     }
     // Monochrome artwork has no usable hue; keep the system accent instead of a muddy scheme.
     val target = remember(seed, dark, fallback, cover) {
@@ -59,13 +60,35 @@ fun rememberCoverScheme(cover: String?, dark: Boolean, fallback: ColorScheme): C
     var from by remember { mutableStateOf(target) }
     var to by remember { mutableStateOf(target) }
     val progress = remember { Animatable(1f) }
-    val spec = MaterialTheme.motionScheme.slowEffectsSpec<Float>()
+    val spec = tween<Float>(fadeMillis)
     LaunchedEffect(target) {
         if (target == to) return@LaunchedEffect
         from = lerpScheme(from, to, progress.value); to = target
         progress.snapTo(0f); progress.animateTo(1f, spec)
     }
     return if (progress.value >= 1f) to else lerpScheme(from, to, progress.value)
+}
+
+/** Seeds keyed by artwork identity; computing one costs a decode plus quantization. */
+private object CoverPaletteCache {
+    private const val Capacity = 24
+    private val seeds = object : LinkedHashMap<String, Int>(Capacity, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>) = size > Capacity
+    }
+    @Synchronized fun get(key: String): Int? = seeds[key]
+    @Synchronized fun put(key: String, seed: Int) { seeds[key] = seed }
+}
+
+/** Palette seed for one artwork, computed once and reused by the player and the sheet. */
+internal suspend fun coverPaletteSeed(context: android.content.Context, key: String, cover: String, revision: Long): Int? {
+    CoverPaletteCache.get(key)?.let { return it }
+    val seed = runCatching {
+        val result = context.imageLoader.execute(artworkRequest(context, cover, revision).size(128).allowHardware(false).build())
+        if (result !is SuccessResult) return@runCatching null
+        withContext(Dispatchers.Default) { coverSeed(result.drawable.toBitmap(128, 128)) }
+    }.getOrNull()
+    if (seed != null) CoverPaletteCache.put(key, seed)
+    return seed
 }
 
 // Seed selection follows Material You: Celebi quantization plus the official Score ranking.

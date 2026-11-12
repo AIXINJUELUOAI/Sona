@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val sonaVersionCode = providers.gradleProperty("sonaVersionCode").orNull?.toIntOrNull() ?: 49
+val sonaVersionCode = providers.gradleProperty("sonaVersionCode").orNull?.toIntOrNull() ?: 53
 val sonaVersionName = providers.gradleProperty("sonaVersionName").orNull ?: "1.0 Beta"
 
 android {

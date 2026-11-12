@@ -50,7 +50,8 @@ fun SonaApp(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
     CompositionLocalProvider(LocalSongDetails provides model::showDetails) {
         SonaContent(model, dark, systemScheme)
         model.detailSong?.let { song ->
-            val scheme = rememberCoverScheme(if (model.playerSystemColors) null else song.cover, dark, systemScheme)
+            val scheme = rememberCoverScheme(if (model.playerSystemColors) null else song.cover, dark, systemScheme,
+                fadeMillis = if (model.richMotion) 600 else 150)
             MaterialTheme(colorScheme = scheme) {
                 detailState.SaveableStateProvider(song.key) { SongDetailsSheet(model, song) }
             }
@@ -61,7 +62,8 @@ fun SonaApp(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
 @UnstableApi
 @Composable
 private fun SonaContent(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
-    val songScheme = rememberCoverScheme(if (model.playerSystemColors) null else model.current?.cover, dark, systemScheme)
+    val songScheme = rememberCoverScheme(if (model.playerSystemColors) null else model.current?.cover, dark, systemScheme,
+        fadeMillis = if (model.richMotion) 600 else 150)
     val snackbar = remember { SnackbarHostState() }
     val homeScroll = rememberLazyListState()
     // Back previews and the restored home must start at the same carousel position.
@@ -146,7 +148,8 @@ private fun SonaContent(model: MusicViewModel, dark: Boolean, systemScheme: Colo
                                 BrowseContent(returnPage, preview = true)
                             }
                         }
-                        Box(Modifier.fillMaxSize().backPreview(backPreview, travel).background(systemScheme.surface)
+                        Box(Modifier.fillMaxSize().backPreview(backPreview, travel,
+                            scaleAmount = if (model.richMotion) .1f else 0f).background(systemScheme.surface)
                             .testTag("browse-page-${page.name}")) {
                             savedPages.SaveableStateProvider(page) { BrowseContent(page) }
                         }
@@ -198,6 +201,11 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
     val playerState = remember { SeekableTransitionState(expanded) }
     val playerTransition = rememberTransition(playerState, label = "shared-player")
     val motion = MaterialTheme.motionScheme
+    // Rich motion morphs the mini-player cover into the player page. The reduced set keeps the
+    // same pages but slides/scales the whole surface, which costs only a draw transform.
+    val rich = model.richMotion
+    val sheetProgress by animateFloatAsState(if (expanded) 1f else 0f, motion.defaultSpatialSpec(),
+        label = "player-sheet")
     // The shape mode decides what the bold player's cover silhouette is; the ViewModel owns the pick
     // so "never repeat the previous track" can remember what was shown.
     val playerCover = if (model.boldPlayer) coverPolygons[model.coverShapeIndex.coerceIn(0, coverPolygons.size - 1)]
@@ -213,12 +221,29 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
     val classicCorner by playerTransition.animateFloat({ motion.defaultSpatialSpec() }, label = "classic-cover-corner") {
         if (it) 6f else 50f
     }
+    // Switching tracks morphs the silhouette from the previous polygon instead of swapping it.
+    // The pair is resolved during composition (a plain holder, not state, so it never re-enters
+    // composition), which keeps the old shape on the very first frame after a change.
+    val shapeHolder = remember { arrayOf(playerCover) }
+    val morphFrom = remember(playerCover) { shapeHolder[0].also { shapeHolder[0] = playerCover } }
+    val trackMorph = remember(morphFrom, playerCover, rich, model.boldPlayer) {
+        if (!rich || !model.boldPlayer || morphFrom === playerCover) null
+        else runCatching { Morph(morphFrom.normalized(), playerCover.normalized()) }.getOrNull()
+    }
+    val trackProgress = remember(playerCover) { Animatable(if (trackMorph == null) 1f else 0f) }
+    LaunchedEffect(playerCover) {
+        if (trackMorph != null) trackProgress.animateTo(1f, tween(380, easing = FastOutSlowInEasing))
+    }
     val playerAtRest = playerState.currentState == playerState.targetState
     // A seekable transition resets its timeline after completion. The resting artwork
     // must use its destination shape rather than an animation sample from that timeline.
     val coverShape = when {
+        !rich -> if (model.boldPlayer) MorphShape(playerCover)
+            else RoundedCornerShape(percent = if (expanded) 6 else 50)
         playerAtRest && !playerState.targetState -> CircleShape
         !model.boldPlayer -> RoundedCornerShape(percent = if (playerAtRest) 6 else classicCorner.roundToInt().coerceIn(0, 50))
+        playerAtRest && trackMorph != null && trackProgress.value < 1f ->
+            MorphShape(morphFrom, trackMorph, trackProgress.value)
         playerAtRest -> MorphShape(playerCover)
         else -> MorphShape(playerCover, coverMorph, coverProgress.coerceIn(0f, 1f))
     }
@@ -240,7 +265,8 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
         model.current?.let { song ->
             // Transform the overlay and all its shared children together, not just the
             // normal player layer. Keep browse content outside this transformed scope.
-            SharedTransitionLayout(Modifier.fillMaxSize().backPreview(playerBackPreview) {
+            SharedTransitionLayout(Modifier.fillMaxSize().backPreview(playerBackPreview,
+                scaleAmount = if (rich) .1f else 0f) {
                 val remaining = if (!expanded && playerBackPreview.committed) {
                     if (!playerState.targetState) {
                         // Spatial springs reach their destination before the shared timeline's
@@ -260,10 +286,11 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
                         enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
                         MiniPlayer(model, song, Modifier.navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)
                             .testTag("floating-player")
-                            .sharedBounds(shared.rememberSharedContentState("player-container"), this,
+                            .then(if (rich) Modifier.sharedBounds(shared.rememberSharedContentState("player-container"), this,
                                 boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() },
                                 resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(ContentScale.FillBounds),
-                                clipInOverlayDuringTransition = OverlayClip(CircleShape)), shared, this, coverShape)
+                                clipInOverlayDuringTransition = OverlayClip(CircleShape)) else Modifier),
+                            shared, this, coverShape, rich)
                     }
                     playerTransition.AnimatedVisibility({ it }, Modifier.fillMaxSize(),
                         enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
@@ -272,10 +299,20 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
                         }
                         val corner = 32.dp * cornerProgress.coerceIn(0f, 1f)
                         Surface(modifier = Modifier.fillMaxSize().testTag("expanded-player")
-                            .sharedBounds(shared.rememberSharedContentState("player-container"), this,
+                            .then(if (rich) Modifier.sharedBounds(shared.rememberSharedContentState("player-container"), this,
                                 boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() },
                                 resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(ContentScale.FillBounds),
-                                clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(corner))),
+                                clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(corner))) else Modifier)
+                            .graphicsLayer {
+                                if (!rich) {
+                                    // Reduced motion: the page itself rises and settles instead of
+                                    // reshaping the mini player into place.
+                                    translationY = (1f - sheetProgress) * size.height * .12f
+                                    val s = .94f + .06f * sheetProgress
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                            },
                             color = songScheme.primaryContainer, contentColor = songScheme.onPrimaryContainer) {
                             if (model.deskMode) DeskPlayerScreen(model)
                             else PlayerScreen(model, shared, this, coverShape,
@@ -292,7 +329,7 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
 @Composable
 private fun MiniPlayer(
     model: MusicViewModel, song: Song, modifier: Modifier,
-    shared: SharedTransitionScope, visibility: AnimatedVisibilityScope, coverShape: Shape
+    shared: SharedTransitionScope, visibility: AnimatedVisibilityScope, coverShape: Shape, rich: Boolean = true
 ) {
     val motion = MaterialTheme.motionScheme
     val scheme = MaterialTheme.colorScheme
@@ -320,20 +357,21 @@ private fun MiniPlayer(
                     })) {
             Row(Modifier.padding(start = 7.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(52.dp)
-                    .sharedElement(rememberSharedContentState("art:${song.key}"), visibility,
-                        boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() }, zIndexInOverlay = 1f).clip(coverShape)) {
+                    .then(if (rich) Modifier.sharedElement(rememberSharedContentState("art:${song.key}"), visibility,
+                        boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() }, zIndexInOverlay = 1f) else Modifier)
+                    .clip(coverShape)) {
                     BufferingArtwork(song, model.buffering && !model.playerExpanded, coverShape, Modifier.fillMaxSize())
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text(song.title, Modifier.sharedBounds(rememberSharedContentState("title:${song.id}"), visibility,
-                        boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() }),
+                    Text(song.title, if (rich) Modifier.sharedBounds(rememberSharedContentState("title:${song.id}"), visibility,
+                        boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() }) else Modifier,
                         maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(listOf(song.artist, song.album).filter { it.isNotBlank() }.joinToString(" • "), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall, color = scheme.onPrimaryContainer.copy(alpha = .8f))
                 }
                 PlaybackButton(model.playing, model::togglePlay, Modifier.size(64.dp, 52.dp)
-                    .sharedBounds(rememberSharedContentState("play-button"), visibility,
-                        boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() }), height = 52.dp, capsule = true)
+                    .then(if (rich) Modifier.sharedBounds(rememberSharedContentState("play-button"), visibility,
+                        boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() }) else Modifier), height = 52.dp, capsule = true)
             }
         }
     }

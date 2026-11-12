@@ -58,6 +58,10 @@ class MusicSettings(context: Context) {
     var theme: String
         get() = prefs.getString("theme", "dark").orEmpty()
         set(value) { prefs.edit().putString("theme", value).apply() }
+    // Rich motion: shared-element morphs and shape morphing. Off switches to plain transforms.
+    var richMotion: Boolean
+        get() = prefs.getBoolean("rich_motion", true)
+        set(value) { prefs.edit().putBoolean("rich_motion", value).apply() }
     var coverLyrics: Boolean
         get() = prefs.getBoolean("cover_lyrics", false)
         set(value) { prefs.edit().putBoolean("cover_lyrics", value).apply() }

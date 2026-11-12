@@ -124,10 +124,11 @@ internal fun rememberBackPreview(
 internal fun Modifier.backPreview(
     state: BackPreviewState,
     travel: Float = 0f,
+    scaleAmount: Float = 0.1f,
     progress: () -> Float = { state.progress.value },
 ): Modifier = graphicsLayer {
     val progress = progress()
-    val transform = pageTransform(size.width, 8.dp.toPx(), progress, state.direction, travel)
+    val transform = pageTransform(size.width, 8.dp.toPx(), progress, state.direction, travel, scaleAmount)
     scaleX = transform.scale
     scaleY = scaleX
     translationX = transform.translationX
