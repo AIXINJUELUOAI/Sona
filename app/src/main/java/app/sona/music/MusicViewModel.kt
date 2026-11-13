@@ -560,9 +560,19 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun openLocalDaily() = openSongs("今日推荐", localDaily, localDailySource)
     fun openLocalCollection(collection: LocalCollection) = openSongs(collection.title, collection.songs, "local-collection:${collection.key}")
     fun openLocalFavorites() = openSongs("本地收藏", localSongs.filter(::isLiked), "local-favorites")
+    private var lastRefreshAt = 0L
+    /** The home page can stay composed for days, so refresh once a day or after a long pause. */
+    fun refreshIfStale() {
+        if (busy) return
+        // A signed-out library has no daily date, so only the elapsed time can make it stale.
+        val dayChanged = profile != null && dailyDate != LocalDate.now()
+        val stale = dayChanged || System.currentTimeMillis() - lastRefreshAt > 6 * 60 * 60 * 1000L
+        if (stale) refresh()
+    }
     fun refresh() {
         refreshLocalMusic()
         if (busy) return
+        lastRefreshAt = System.currentTimeMillis()
         viewModelScope.launch {
             busy = true
             val failures = mutableListOf<String>()
@@ -833,8 +843,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun playRadio() {
         if (profile == null) { page = Page.Login; return }
         viewModelScope.launch {
-            try { play(withContext(Dispatchers.IO) { api.radio() }, radio = true, origin = PlaybackOrigin.OutsideList,
-                source = "radio:${profile?.id}", restartQueue = true); playerExpanded = true }
+            try {
+                val songs = withContext(Dispatchers.IO) { api.radio() }
+                // Re-entering FM reopens with something new instead of the track already sounding.
+                val fresh = songs.filter { it.key != current?.key }.ifEmpty { songs }
+                play(fresh, radio = true, origin = PlaybackOrigin.OutsideList,
+                    source = "radio:${profile?.id}", restartQueue = true); playerExpanded = true
+            }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = e.message }
         }

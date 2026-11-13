@@ -74,6 +74,8 @@ private fun SonaContent(model: MusicViewModel, dark: Boolean, systemScheme: Colo
     val searchScroll = rememberLazyListState()
     LaunchedEffect(model.page) {
         if (model.page == Page.Search && model.query.isBlank()) searchScroll.scrollToItem(0)
+        // Coming back to the home page after a day (or a long pause) fetches a fresh mix.
+        if (model.page == Page.Home) model.refreshIfStale()
     }
     val libraryScroll = rememberLazyListState()
     // Back previews and restored settings share the same position from their first frame.
@@ -168,9 +170,9 @@ private fun SonaContent(model: MusicViewModel, dark: Boolean, systemScheme: Colo
             contentKey = { it?.key }) { origin ->
             if (origin != null) {
                 val phase = pageMotionProgress()
-                Box(Modifier.fillMaxSize().graphicsLayer {
-                    alpha = if (transition.targetState == EnterExitState.Visible) 1f - phase else 1f
-                }) { ArtistOverlay(model, origin, phase) }
+                // The artist page leaves exactly like a browse page (slide right, no extra fade),
+                // so closing it no longer reads as the page sinking towards the bottom right.
+                Box(Modifier.fillMaxSize()) { ArtistOverlay(model, origin, phase) }
             }
         }
         Box(Modifier.fillMaxSize().zIndex(if (expanded && model.artistSong == null) .5f else 2f)) {

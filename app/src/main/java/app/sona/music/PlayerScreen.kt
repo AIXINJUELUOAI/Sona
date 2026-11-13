@@ -142,7 +142,12 @@ fun PlayerScreen(model: MusicViewModel, shared: SharedTransitionScope, visibilit
                     style = MaterialTheme.typography.bodySmall, color = scheme.primary.copy(alpha = .8f))
                 }
                 }
-            } else Spacer(Modifier.weight(1f))
+            } else Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(model.current?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = scheme.primary)
+                Text(model.current?.artist.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall, color = scheme.primary.copy(alpha = .8f))
+            }
             PlayerTopActions(onOutput = { model.queueVisible = false; model.outputVisible = true },
                 onQueue = { model.outputVisible = false; model.queueVisible = true })
         }
@@ -692,7 +697,7 @@ internal fun PlayerModeBar(shuffled: Boolean, repeat: Int, liked: Boolean, onMod
             color = scheme.surfaceContainerLowest.copy(alpha = .7f), contentColor = scheme.primary) {
             Box(Modifier.fillMaxSize().padding(frameInset)
                 .background(scheme.onSurface.copy(alpha = .07f), CircleShape), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Lyrics, "打开歌词", Modifier.size(24.dp * scale))
+                Icon(Icons.Rounded.Subtitles, "打开歌词", Modifier.size(24.dp * scale))
             }
         }
     }
@@ -707,13 +712,17 @@ private fun ModeSegment(active: Boolean, icon: ImageVector, status: String, onCl
     val radius by animateDpAsState((if (active) 16.dp else 8.dp) * scale, MaterialTheme.motionScheme.fastSpatialSpec(), label = "mode-shape")
     val background by animateColorAsState(if (active) activeColor else MaterialTheme.colorScheme.onSurface.copy(alpha = .07f),
         MaterialTheme.motionScheme.fastEffectsSpec(), label = "mode-color")
+    // The icon colour has to travel with the fill, or a filled heart turns dark on a still-dark
+    // segment for the length of the transition and reads as if it vanished and came back.
+    val content by animateColorAsState(if (active) activeContent else MaterialTheme.colorScheme.onSurface,
+        MaterialTheme.motionScheme.fastEffectsSpec(), label = "mode-content")
     val shape = RoundedCornerShape(topStart = startRadius ?: radius, bottomStart = startRadius ?: radius,
         topEnd = endRadius ?: radius, bottomEnd = endRadius ?: radius)
     val interaction = remember { MutableInteractionSource() }
     Box(modifier.height(height.coerceAtLeast(48.dp)).semantics { stateDescription = status }
         .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)) {
     Surface(shape = shape, color = background,
-        contentColor = if (active) activeContent else MaterialTheme.colorScheme.onSurface,
+        contentColor = content,
         modifier = Modifier.fillMaxSize().padding(vertical = verticalInset).clip(shape).indication(interaction, ripple())) {
         Column(Modifier.padding(vertical = 8.dp * scale, horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {

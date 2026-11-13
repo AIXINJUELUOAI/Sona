@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.media3.common.util.UnstableApi
 import coil.compose.AsyncImage
 import java.io.File
@@ -219,8 +220,11 @@ private fun DailyHero(loggedIn: Boolean, hero: List<Song>, discovery: List<Music
         }
         val shape = MaterialShapes.Cookie9Sided.toShape()
         // While the mix is playing, the hero shows the track that is actually sounding.
+        // Placed with a draw offset instead of padding so the artwork's own layout box starts at
+        // the card's top edge: anything that clips the item cannot shave its rounded top off.
         Artwork(activeCover?.takeIf { it.isNotBlank() } ?: hero.firstOrNull()?.cover ?: discovery.firstOrNull()?.cover,
-            Modifier.align(Alignment.TopEnd).padding(top = cardTop - rise + coverDrop).offset(x = overflowEnd).size(coverSize).clip(shape)
+            Modifier.align(Alignment.TopEnd).zIndex(1f)
+                .offset(x = overflowEnd, y = cardTop - rise + coverDrop).size(coverSize).clip(shape)
                 .clickable(onClickLabel = if (loggedIn) "查看每日推荐" else "查看今日推荐", onClick = onDaily).testTag("daily-cover"))
     }
 }

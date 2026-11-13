@@ -51,7 +51,7 @@ internal fun ListeningStatsScreen(model: MusicViewModel, back: () -> Unit) {
             SummaryCard(if (range == 0) "本周" else "近 30 天", total, total / window, active)
             RangeToggle(range) { range = it }
             ChartCard(days, range == 0)
-            if (top.isNotEmpty()) TopSongsCard(top.take(20),
+            if (top.isNotEmpty()) TopSongsCard(top.take(20), model.current?.key,
                 onViewAll = if (top.size > 20) ({ model.openSongs("常听歌曲", topSongs, source) }) else null) { index ->
                 model.play(topSongs, index, source = source)
             }
@@ -110,7 +110,7 @@ private fun ChartCard(days: List<ListeningDay>, labelled: Boolean) {
 }
 
 @Composable
-private fun TopSongsCard(entries: List<HeardEntry>, onViewAll: (() -> Unit)?, onPlay: (Int) -> Unit) {
+private fun TopSongsCard(entries: List<HeardEntry>, currentKey: String?, onViewAll: (() -> Unit)?, onPlay: (Int) -> Unit) {
     val scheme = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(28.dp), color = scheme.surfaceContainerHigh, contentColor = scheme.onSurface) {
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
@@ -120,20 +120,28 @@ private fun TopSongsCard(entries: List<HeardEntry>, onViewAll: (() -> Unit)?, on
                 onViewAll?.let { TextButton(onClick = it, shapes = ButtonDefaults.shapes()) { Text("查看全部") } }
             }
             entries.forEachIndexed { index, entry ->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onPlay(index) }
+                // Tapping a row starts playback, so the sounding track has to stay visible here.
+                val active = entry.song.key == currentKey
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(16.dp))
+                    .then(if (active) Modifier.background(scheme.primaryContainer) else Modifier)
+                    .clickable { onPlay(index) }
                     .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${index + 1}", style = MaterialTheme.typography.labelLarge,
-                        color = scheme.onSurfaceVariant, modifier = Modifier.width(24.dp))
-                    Artwork(entry.song.cover, Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)))
+                        color = if (active) scheme.primary else scheme.onSurfaceVariant, modifier = Modifier.width(24.dp))
+                    Artwork(entry.song.cover, Modifier.size(40.dp)
+                        .clip(if (active) CircleShape else RoundedCornerShape(12.dp)))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(entry.song.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (active) scheme.onPrimaryContainer else scheme.onSurface,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold)
                         Text(entry.song.artist, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (active) scheme.onPrimaryContainer.copy(alpha = .8f) else scheme.onSurfaceVariant)
                     }
                     Text("${entry.plays} 次", style = MaterialTheme.typography.labelMedium,
-                        color = scheme.onSurfaceVariant)
+                        color = if (active) scheme.onPrimaryContainer.copy(alpha = .8f) else scheme.onSurfaceVariant)
                 }
             }
         }
