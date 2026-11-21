@@ -57,6 +57,8 @@ class PlaybackService : MediaSessionService() {
         }
     } }
     private var preloader: AudioPreloader? = null
+    @Volatile private var activeSongId: Long? = null
+    private val playbackCacheKeys = java.util.concurrent.ConcurrentHashMap<Long, String>()
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val lyricsCommand = SessionCommand(TOGGLE_FLOATING_LYRICS, Bundle.EMPTY)
     private val favoriteCommand = SessionCommand(TOGGLE_FAVORITE, Bundle.EMPTY)
@@ -78,7 +80,7 @@ class PlaybackService : MediaSessionService() {
             .setCustomIconResId(if (liked) R.drawable.ic_media_favorite_on else R.drawable.ic_media_favorite)
             .setDisplayName(if (liked) "取消收藏" else "收藏")
             .setSessionCommand(favoriteCommand)
-            .setEnabled(song != null && !app.favorites.changing)
+            .setEnabled(song != null)
             .setSlots(CommandButton.SLOT_OVERFLOW)
             .build())
     }
@@ -109,7 +111,22 @@ class PlaybackService : MediaSessionService() {
         override fun run() {
             if (destroyed || !trackingPlaying) return
             recordElapsed()
-            if (++ticks % 6 == 0) savePlayback()
+            if (++ticks % 6 == 0) {
+                savePlayback()
+                val app = application as MusicApplication
+                val cacheKey = activeSongId?.let(playbackCacheKeys::get)
+                val player = session?.player
+                val protected = buildSet {
+                    player?.currentMediaItem?.mediaId?.toLongOrNull()?.let { add(it) }
+                    if (player != null) nextPlaybackIndices(player).forEach { index ->
+                        player.getMediaItemAt(index).mediaId.toLongOrNull()?.let { add(it) }
+                    }
+                }
+                storage.execute {
+                    cacheKey?.let(app::markAudioPlayed)
+                    app.pruneAudioCache(protected + listOfNotNull(preloader?.writingSongId))
+                }
+            }
             handler.postDelayed(this, 5000)
         }
     }
@@ -186,7 +203,12 @@ class PlaybackService : MediaSessionService() {
                 val id = spec.uri.lastPathSegment?.toLongOrNull() ?: error("歌曲编号异常")
                 val quality = (application as MusicApplication).quality
                 val info = if (playback) quality.forPlayback(id, spec.uri.toString()) else quality.resolve(id)
-                spec.buildUpon().setUri(info.url).setKey("$id:${info.level}:${info.format}:${info.bitrate}:${info.size}").build()
+                val key = "$id:${info.level}:${info.format}:${info.bitrate}:${info.size}"
+                if (playback) {
+                    playbackCacheKeys[id] = key
+                    if (id == activeSongId) (application as MusicApplication).markAudioPlayed(key)
+                }
+                spec.buildUpon().setUri(info.url).setKey(key).build()
             } else spec
         }
         val resolver = androidx.media3.datasource.ResolvingDataSource.Resolver { resolveSpec(it, true) }
@@ -228,12 +250,19 @@ class PlaybackService : MediaSessionService() {
                     if (destroyed) return
                     recordElapsed()
                     trackingPlaying = isPlaying
+                    if (isPlaying) activeSongId?.let(playbackCacheKeys::get)?.let { key ->
+                        storage.execute { (application as MusicApplication).markAudioPlayed(key) }
+                    }
                     handler.removeCallbacks(tick)
                     if (isPlaying) handler.postDelayed(tick, 5000)
                     else storage.execute { (application as MusicApplication).settings.listeningHistory.flush() }
                     output.refresh()
                 }
                 override fun onMediaItemTransition(item: androidx.media3.common.MediaItem?, reason: Int) {
+                    activeSongId = item?.mediaId?.toLongOrNull()
+                    if (trackingPlaying) activeSongId?.let(playbackCacheKeys::get)?.let { key ->
+                        storage.execute { (application as MusicApplication).markAudioPlayed(key) }
+                    }
                     (application as MusicApplication).quality.transition(item?.localConfiguration?.uri?.toString(), item?.mediaMetadata?.extras?.getLong("song_id"))
                     if (destroyed) return
                     // Reordering is requested explicitly by an outside-list action, never by
@@ -285,7 +314,7 @@ class PlaybackService : MediaSessionService() {
                         val app = application as MusicApplication
                         val song = player.currentMediaItem?.let(::songFromItem)
                             ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
-                        if (app.favorites.changing) return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
+                        if (app.favorites.changing) return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                         val result = SettableFuture.create<SessionResult>()
                         serviceScope.launch {
                             try {
@@ -320,7 +349,7 @@ class PlaybackService : MediaSessionService() {
         (application as MusicApplication).floatingLyrics.attach(player)
         serviceScope.launch {
             val app = application as MusicApplication
-            snapshotFlow { listOf(app.floatingLyrics.options.enabled, app.favorites.cloud, app.favorites.local, app.favorites.changing) }.collect {
+            snapshotFlow { listOf(app.floatingLyrics.options.enabled, app.favorites.cloud, app.favorites.local) }.collect {
                 refreshButtons(player)
             }
         }
@@ -331,6 +360,7 @@ class PlaybackService : MediaSessionService() {
         }
         (application as MusicApplication).quality.policyChanged = ::refreshQualityPolicy
         getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
+        storage.execute { (application as MusicApplication).pruneAudioCache(emptySet()) }
         restorePlayback(player)
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session

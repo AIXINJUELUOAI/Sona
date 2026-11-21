@@ -166,12 +166,11 @@ private fun SonaContent(model: MusicViewModel, dark: Boolean, systemScheme: Colo
             PlayerOverlay(model, songScheme, expanded = true, preview = true)
         }
         artistTransition.AnimatedContent(modifier = Modifier.fillMaxSize().zIndex(1f),
-            transitionSpec = { (EnterTransition.None togetherWith ExitTransition.None).using(SizeTransform(clip = false)) },
+            // The null destination has no size. Only page motion should animate this overlay.
+            transitionSpec = { (EnterTransition.None togetherWith ExitTransition.None).using(null) },
             contentKey = { it?.key }) { origin ->
             if (origin != null) {
                 val phase = pageMotionProgress()
-                // The artist page leaves exactly like a browse page (slide right, no extra fade),
-                // so closing it no longer reads as the page sinking towards the bottom right.
                 Box(Modifier.fillMaxSize()) { ArtistOverlay(model, origin, phase) }
             }
         }

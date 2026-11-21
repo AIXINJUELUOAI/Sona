@@ -337,6 +337,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun setUiActive(active: Boolean) {
         uiActive = active
         updatePositionPolling()
+        if (active && page == Page.Home) refreshIfStale()
     }
     private fun updatePositionPolling() {
         if (!uiActive || controller?.isPlaying != true) {
@@ -352,6 +353,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    private var lastHomeRefreshAt = 0L
+    private var lastHomeRefreshAttemptAt = 0L
+    private var radioEntryJob: Job? = null
+    private val radioHistory = ArrayDeque<String>()
+    private var radioLastAppendAt = 0L
     private var radioActive = false
     private var radioJob: Job? = null
     private val controllerFuture = MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
@@ -413,6 +419,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         position = player.currentPosition.coerceAtLeast(0)
         duration = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: next?.duration ?: 0
         if (next?.key != current?.key) {
+            if (radioActive && next != null) {
+                radioHistory.remove(next.key)
+                radioHistory.addLast(next.key)
+                while (radioHistory.size > 50) radioHistory.removeFirst()
+            }
             lyricJob?.cancel(); lyricGeneration++
             current = next
             lyrics = emptyList(); plainLyrics = ""; lyricsSource = ""; lyricsError = null; lyricsLoading = false
@@ -560,21 +571,18 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun openLocalDaily() = openSongs("今日推荐", localDaily, localDailySource)
     fun openLocalCollection(collection: LocalCollection) = openSongs(collection.title, collection.songs, "local-collection:${collection.key}")
     fun openLocalFavorites() = openSongs("本地收藏", localSongs.filter(::isLiked), "local-favorites")
-    private var lastRefreshAt = 0L
-    /** The home page can stay composed for days, so refresh once a day or after a long pause. */
     fun refreshIfStale() {
-        if (busy) return
-        // A signed-out library has no daily date, so only the elapsed time can make it stale.
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (busy || (lastHomeRefreshAttemptAt != 0L && now - lastHomeRefreshAttemptAt < 60_000L)) return
         val dayChanged = profile != null && dailyDate != LocalDate.now()
-        val stale = dayChanged || System.currentTimeMillis() - lastRefreshAt > 6 * 60 * 60 * 1000L
-        if (stale) refresh()
+        if (lastHomeRefreshAt == 0L || dayChanged || now - lastHomeRefreshAt >= 30 * 60_000L) refresh()
     }
     fun refresh() {
         refreshLocalMusic()
         if (busy) return
-        lastRefreshAt = System.currentTimeMillis()
+        busy = true
+        lastHomeRefreshAttemptAt = android.os.SystemClock.elapsedRealtime()
         viewModelScope.launch {
-            busy = true
             val failures = mutableListOf<String>()
             suspend fun attempt(block: suspend () -> Unit) {
                 try { block() }
@@ -593,6 +601,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                         dailyDate = LocalDate.now()
                     }
                 } else { lists = emptyList(); daily = emptyList(); dailyDate = null; liked = emptySet() }
+                if (failures.isEmpty()) lastHomeRefreshAt = android.os.SystemClock.elapsedRealtime()
                 if (failures.isNotEmpty()) error = "部分内容未刷新：${failures.first()}"
             }
             finally {
@@ -725,6 +734,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         origin: PlaybackOrigin = PlaybackOrigin.SongList, source: String = "", restartQueue: Boolean = false) {
         val player = controller ?: run { error = "播放器正在准备，请稍候"; return }
         if (songs.isEmpty()) return
+        if (!radio) radioEntryJob?.cancel()
         val targetIndex = index.coerceIn(songs.indices)
         if (songs[targetIndex].isLocal && !canReadLocalMusic(getApplication())) {
             refreshLocalMusic(); error = "请先在本地音乐页面允许读取音频"; return
@@ -841,24 +851,47 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun playRadio() {
-        if (profile == null) { page = Page.Login; return }
-        viewModelScope.launch {
+        val user = profile ?: run { page = Page.Login; return }
+        if (radioEntryJob?.isActive == true) return
+        radioEntryJob = viewModelScope.launch {
             try {
-                val songs = withContext(Dispatchers.IO) { api.radio() }
-                // Re-entering FM reopens with something new instead of the track already sounding.
-                val fresh = songs.filter { it.key != current?.key }.ifEmpty { songs }
-                play(fresh, radio = true, origin = PlaybackOrigin.OutsideList,
-                    source = "radio:${profile?.id}", restartQueue = true); playerExpanded = true
+                val heard = radioHistory.toSet() + listOfNotNull(current?.key)
+                val candidates = mutableListOf<Song>()
+                var fresh = emptyList<Song>()
+                // A few bounded batches let the service supply new recommendations.
+                repeat(3) {
+                    if (fresh.isEmpty()) {
+                        val batch = withContext(Dispatchers.IO) { api.radio() }
+                        candidates += batch
+                        fresh = batch.distinctBy { it.key }.filter { it.key !in heard }
+                    }
+                }
+                if (profile?.id != user.id) return@launch
+                val songs = fresh.ifEmpty {
+                    candidates.distinctBy { it.key }.filter { it.key != current?.key }
+                }.ifEmpty { candidates.distinctBy { it.key } }
+                if (songs.isEmpty()) { error = "私人 FM 暂未加载到音乐，请稍后重试"; return@launch }
+                play(songs, radio = true, origin = PlaybackOrigin.OutsideList,
+                    source = "radio:${user.id}", restartQueue = true)
+                playerExpanded = true
             }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = e.message }
         }
     }
     private fun appendRadio() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - radioLastAppendAt < 15_000L) return
+        radioLastAppendAt = now
+        val userId = profile?.id
         radioJob = viewModelScope.launch {
             try {
                 val songs = withContext(Dispatchers.IO) { api.radio() }
-                if (radioActive) controller?.addMediaItems(songs.map { it.mediaItem() })
+                if (radioActive && profile?.id == userId) {
+                    val existing = queue.map { it.key }.toSet()
+                    val fresh = songs.distinctBy { it.key }.filter { it.key !in existing && it.key !in radioHistory }
+                    if (fresh.isNotEmpty()) controller?.addMediaItems(fresh.map { it.mediaItem() })
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { radioActive = false; error = e.message ?: "私人 FM 暂未加载到更多音乐" }
         }

@@ -119,6 +119,10 @@ internal fun HomeContent(
     bottomInset: Dp = 24.dp, onLocal: () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
+    // The hero owns its card/artwork shapes. The list mask starts after the hero leaves.
+    val viewportCornerFraction by remember(scroll) {
+        derivedStateOf { if (scroll.firstVisibleItemIndex == 0) 0f else 1f }
+    }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val tileSize = featuredTileSize(maxWidth, maxHeight)
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
@@ -132,7 +136,7 @@ internal fun HomeContent(
             }
         }
         PullToRefreshBox(isRefreshing = refreshing, onRefresh = onRefresh,
-            modifier = Modifier.weight(1f).scrollViewport(20.dp).testTag("home-refresh")) {
+            modifier = Modifier.weight(1f).scrollViewport(20.dp, cornerFraction = viewportCornerFraction).testTag("home-refresh")) {
             LazyColumn(state = scroll, modifier = Modifier.fillMaxSize().testTag("home-sections"),
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp,
                     top = 8.dp, bottom = bottomInset),
@@ -195,9 +199,9 @@ private fun DailyHero(loggedIn: Boolean, hero: List<Song>, discovery: List<Music
         val rise = coverSize * 0.34f
         val cardLift = 12.dp
         val cardTop = 8.dp + rise - cardLift
-        val coverDrop = 24.dp
+        val coverTop = cardTop - rise + 24.dp
         Surface(onClick = onDaily, color = scheme.primaryContainer, contentColor = scheme.onPrimaryContainer, shape = outerCornerShape,
-            modifier = Modifier.padding(top = cardTop).fillMaxWidth()) {
+            modifier = Modifier.padding(top = cardTop).fillMaxWidth().heightIn(min = coverTop + coverSize - cardTop)) {
             Column(Modifier.padding(20.dp).fillMaxWidth(0.53f).heightIn(min = coverSize - 56.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Column {
                     Text(if (loggedIn) "每日推荐" else "今日推荐", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
@@ -224,7 +228,7 @@ private fun DailyHero(loggedIn: Boolean, hero: List<Song>, discovery: List<Music
         // the card's top edge: anything that clips the item cannot shave its rounded top off.
         Artwork(activeCover?.takeIf { it.isNotBlank() } ?: hero.firstOrNull()?.cover ?: discovery.firstOrNull()?.cover,
             Modifier.align(Alignment.TopEnd).zIndex(1f)
-                .offset(x = overflowEnd, y = cardTop - rise + coverDrop).size(coverSize).clip(shape)
+                .offset(x = overflowEnd, y = coverTop).size(coverSize).clip(shape)
                 .clickable(onClickLabel = if (loggedIn) "查看每日推荐" else "查看今日推荐", onClick = onDaily).testTag("daily-cover"))
     }
 }
@@ -573,7 +577,8 @@ fun SettingsDrawer(model: MusicViewModel, drawerState: DrawerState, close: () ->
     LaunchedEffect(drawerState.isOpen) { if (!drawerState.isOpen) settingsExpanded = false }
     val settingsArrow by animateFloatAsState(if (settingsExpanded) 180f else 0f,
         MaterialTheme.motionScheme.defaultSpatialSpec(), label = "drawer-settings-arrow")
-    ModalDrawerSheet(drawerState = drawerState, drawerContainerColor = scheme.surfaceContainerLow, drawerShape = RoundedCornerShape(topEnd = 32.dp, bottomEnd = 32.dp)) {
+    ModalDrawerSheet(drawerState = drawerState, modifier = Modifier.fillMaxWidth(),
+        drawerContainerColor = scheme.surfaceContainerLow, drawerShape = RoundedCornerShape(topEnd = 32.dp, bottomEnd = 32.dp)) {
         Column(Modifier.fillMaxHeight()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 24.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

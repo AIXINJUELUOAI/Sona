@@ -143,8 +143,7 @@ fun PlayerScreen(model: MusicViewModel, shared: SharedTransitionScope, visibilit
                 }
                 }
             } else Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(model.current?.title.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = scheme.primary)
+                MarqueeTitle(model.current?.title.orEmpty(), Modifier.fillMaxWidth())
                 Text(model.current?.artist.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall, color = scheme.primary.copy(alpha = .8f))
             }
@@ -547,34 +546,26 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
                     (width - 96.dp.roundToPx() - gap).coerceAtLeast(0))
                 val metadata = children[1].measure(Constraints(
                     maxWidth = (width - boldSide - gap).coerceAtLeast(0), maxHeight = height))
-                // Bold keeps the full-screen anchoring: the cover sits on the bottom edge and the
-                // title's last line runs under it, so the title is not squeezed into the leftover
-                // height the cover leaves behind.
+                // Bold titles can use the space above the bottom-aligned metadata, beside and behind the cover.
                 val titleRoom = (if (classic) height - maxOf(boldSide, metadata.height) - gap
                     else height - metadata.height - gap).coerceAtLeast(0)
                 val heading = children[0].measure(Constraints(maxWidth = (width * titleFraction).roundToInt(), maxHeight = titleRoom))
 
-                val hasLyrics = coverLyrics != null
+                val hasLyrics = classic && coverLyrics != null
                 val lyricHeight = if (hasLyrics) children[3].maxIntrinsicHeight(width) else 0
-                val lyricGap = if (hasLyrics) gap else 0
-                // The seek track sits below its layout edge. Reserve the centring offset before
-                // sizing the cover, otherwise a height-filling group cannot move to the midpoint.
                 val centreOffset = classicBottomExtent.roundToPx() - classicTopExtent.roundToPx()
                 val classicHeightLimit = (height - abs(centreOffset)).coerceAtLeast(0)
-                val stackedSide = minOf(width, (classicHeightLimit - lyricHeight - lyricGap).coerceAtLeast(0))
-                // When a short window cannot stack a readable cover and two lyric lines, place the
-                // same pieces next to each other instead of squeezing the controls or clipping them.
-                val lyricsBesideCover = hasLyrics && width >= 280.dp.roundToPx() &&
-                    stackedSide < minOf(160.dp.roundToPx(), (width * .55f).roundToInt())
-                val classicSide = if (lyricsBesideCover)
-                    minOf(classicHeightLimit, (width - 160.dp.roundToPx() - gap).coerceAtLeast(0)) else stackedSide
-                val lyricWidth = if (lyricsBesideCover) (width - classicSide - gap).coerceAtLeast(0) else classicSide
-                val lyrics = children[3].measure(Constraints(minWidth = lyricWidth, maxWidth = lyricWidth,
-                    maxHeight = if (lyricsBesideCover) classicHeightLimit else (classicHeightLimit - classicSide - lyricGap).coerceAtLeast(0)))
+                val stackedSide = minOf(width, (classicHeightLimit - lyricHeight - gap).coerceAtLeast(0))
+                // Give a short window's artwork the room occupied by the optional lyric preview.
+                val showLyrics = hasLyrics && stackedSide >= minOf(160.dp.roundToPx(), (width * .55f).roundToInt())
+                val lyricGap = if (showLyrics) gap else 0
+                val classicSide = if (showLyrics) stackedSide else minOf(width, classicHeightLimit)
+                val lyrics = children[3].measure(Constraints(
+                    minWidth = classicSide, maxWidth = classicSide,
+                    maxHeight = if (showLyrics) (classicHeightLimit - classicSide - lyricGap).coerceAtLeast(0) else 0))
                 val side = if (classic) classicSide else boldSide
                 val artwork = children[2].measure(Constraints.fixed(side, side))
-                val classicHeight = if (lyricsBesideCover) maxOf(classicSide, lyrics.height)
-                    else classicSide + lyricGap + lyrics.height
+                val classicHeight = classicSide + lyricGap + if (showLyrics) lyrics.height else 0
                 // Centre between the visible header and seek track, accounting for their own insets.
                 val classicTop = ((height - classicHeight + centreOffset) / 2)
                     .coerceIn(0, (height - classicHeight).coerceAtLeast(0))
@@ -583,14 +574,9 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
                     // Match the full-screen BottomStart anchor without moving the title or cover.
                     metadata.placeRelative(0, height - metadata.height)
                     if (classic) {
-                        if (lyricsBesideCover) {
-                            artwork.placeRelative(0, classicTop + (classicHeight - side) / 2)
-                            lyrics.placeRelative(side + gap, classicTop + (classicHeight - lyrics.height) / 2)
-                        } else {
-                            val left = (width - side) / 2
-                            artwork.placeRelative(left, classicTop)
-                            lyrics.placeRelative(left, classicTop + side + lyricGap)
-                        }
+                        val left = (width - side) / 2
+                        artwork.placeRelative(left, classicTop)
+                        if (showLyrics) lyrics.placeRelative(left, classicTop + side + lyricGap)
                     } else {
                         artwork.placeRelative(width - side, (height - side).coerceAtLeast(0))
                     }
@@ -697,7 +683,7 @@ internal fun PlayerModeBar(shuffled: Boolean, repeat: Int, liked: Boolean, onMod
             color = scheme.surfaceContainerLowest.copy(alpha = .7f), contentColor = scheme.primary) {
             Box(Modifier.fillMaxSize().padding(frameInset)
                 .background(scheme.onSurface.copy(alpha = .07f), CircleShape), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Subtitles, "打开歌词", Modifier.size(24.dp * scale))
+                Icon(Icons.Rounded.Lyrics, "打开歌词", Modifier.size(24.dp * scale))
             }
         }
     }
@@ -712,8 +698,6 @@ private fun ModeSegment(active: Boolean, icon: ImageVector, status: String, onCl
     val radius by animateDpAsState((if (active) 16.dp else 8.dp) * scale, MaterialTheme.motionScheme.fastSpatialSpec(), label = "mode-shape")
     val background by animateColorAsState(if (active) activeColor else MaterialTheme.colorScheme.onSurface.copy(alpha = .07f),
         MaterialTheme.motionScheme.fastEffectsSpec(), label = "mode-color")
-    // The icon colour has to travel with the fill, or a filled heart turns dark on a still-dark
-    // segment for the length of the transition and reads as if it vanished and came back.
     val content by animateColorAsState(if (active) activeContent else MaterialTheme.colorScheme.onSurface,
         MaterialTheme.motionScheme.fastEffectsSpec(), label = "mode-content")
     val shape = RoundedCornerShape(topStart = startRadius ?: radius, bottomStart = startRadius ?: radius,

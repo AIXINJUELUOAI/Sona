@@ -51,8 +51,8 @@ internal fun ListeningStatsScreen(model: MusicViewModel, back: () -> Unit) {
             SummaryCard(if (range == 0) "本周" else "近 30 天", total, total / window, active)
             RangeToggle(range) { range = it }
             ChartCard(days, range == 0)
-            if (top.isNotEmpty()) TopSongsCard(top.take(20), model.current?.key,
-                onViewAll = if (top.size > 20) ({ model.openSongs("常听歌曲", topSongs, source) }) else null) { index ->
+            if (top.isNotEmpty()) TopSongsCard(top.take(5), model.current?.key,
+                onViewAll = if (top.size > 5) ({ model.openSongs("常听歌曲", topSongs, source) }) else null) { index ->
                 model.play(topSongs, index, source = source)
             }
         }

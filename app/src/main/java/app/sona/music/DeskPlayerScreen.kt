@@ -44,7 +44,7 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.sp
 
-/** Default desk mode keeps the artwork, information viewport and controls in separate panes. */
+/** Both styles share two equal square panes and one control layout. */
 @UnstableApi
 @Composable
 internal fun DeskPlayerScreen(model: MusicViewModel) {
@@ -54,37 +54,6 @@ internal fun DeskPlayerScreen(model: MusicViewModel) {
     val bold = model.boldPlayer
     val onSwitchStyle: (() -> Unit)? = if (model.playerStyleMode == PlayerStyleMode.TapToSwitch)
         ({ model.togglePlayerStyle(bold) }) else null
-    if (!bold) {
-        DefaultDeskPlayer(model, song, onSwitchStyle)
-        return
-    }
-    // Keep the existing bold composition while the default mode is revised.
-    Box(Modifier.fillMaxSize().background(scheme.primaryContainer)
-        .windowInsetsPadding(WindowInsets.safeDrawing)
-        .padding(horizontal = 20.dp, vertical = 12.dp)) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            if (maxWidth > maxHeight) {
-                val columnWidth = (maxWidth - 32.dp) / 2
-                Row(Modifier.fillMaxSize()) {
-                    BoldArtwork(model, song, Modifier.width(columnWidth).fillMaxHeight(), onSwitchStyle)
-                    Spacer(Modifier.width(32.dp))
-                    Box(Modifier.width(columnWidth).fillMaxHeight()) { BoldInfoColumn(model) }
-                }
-            } else {
-                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                    BoldArtwork(model, song, Modifier.weight(1f).fillMaxWidth(), onSwitchStyle)
-                    Box(Modifier.weight(1f).fillMaxWidth()) { BoldInfoColumn(model) }
-                }
-            }
-        }
-    }
-}
-
-@UnstableApi
-@Composable
-private fun DefaultDeskPlayer(model: MusicViewModel, song: Song, onSwitchStyle: (() -> Unit)?) {
-    val scheme = MaterialTheme.colorScheme
     val lyrics = remember { Animatable(if (model.deskLyricsOpen) 1f else 0f) }
     LaunchedEffect(lyrics) {
         snapshotFlow { lyrics.value }.collect { model.deskLyricsOpen = it >= .5f }
@@ -97,35 +66,16 @@ private fun DefaultDeskPlayer(model: MusicViewModel, song: Song, onSwitchStyle: 
     }
     Box(Modifier.fillMaxSize().background(scheme.primaryContainer)
         .windowInsetsPadding(safe.only(WindowInsetsSides.Vertical))
-        .padding(horizontal = horizontalInset + 24.dp, vertical = 12.dp)) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
-            val boxWidth = maxWidth
-            val boxHeight = maxHeight
-            if (boxWidth > boxHeight) {
-                val content = minOf(boxWidth, 1100.dp)
-                val columnWidth = (content - 40.dp) / 2
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Row(Modifier.width(content).fillMaxHeight()) {
-                        CoverTile(song, minOf(columnWidth, boxHeight),
-                            Modifier.width(columnWidth).fillMaxHeight(), buffering = model.buffering, onTap = onSwitchStyle)
-                        Spacer(Modifier.width(40.dp))
-                        Box(Modifier.width(columnWidth).fillMaxHeight()
-                            .lyricsSwipe(lyrics, scope)) {
-                            InfoColumn(model, song, lyrics.value)
-                            DeskLyricsOverlay(model, lyrics.value, Modifier.fillMaxSize())
-                        }
-                    }
-                }
-            } else {
-                // Portrait only happens in a constrained window; keep the same pieces stacked.
-                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                        CoverTile(song, minOf(maxWidth, maxHeight), Modifier.fillMaxSize(),
-                            buffering = model.buffering, onTap = onSwitchStyle)
-                    }
-                    Box(Modifier.weight(1f).fillMaxWidth()
-                        .lyricsSwipe(lyrics, scope)) {
+        .padding(horizontal = horizontalInset + 16.dp, vertical = 12.dp)) {
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val gap = 64.dp.coerceAtMost(maxWidth)
+            val side = minOf(((maxWidth - gap) / 2).coerceAtLeast(0.dp), maxHeight)
+            Row(Modifier.width(side * 2 + gap).height(side), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                if (bold) BoldArtwork(model, song, Modifier.size(side), onSwitchStyle)
+                else CoverTile(song, side, Modifier.size(side), model.buffering, onSwitchStyle)
+                Box(Modifier.size(side)) {
+                    if (bold) BoldInfoColumn(model)
+                    else Box(Modifier.fillMaxSize().lyricsSwipe(lyrics, scope)) {
                         InfoColumn(model, song, lyrics.value)
                         DeskLyricsOverlay(model, lyrics.value, Modifier.fillMaxSize())
                     }
@@ -160,11 +110,7 @@ private fun InfoColumn(model: MusicViewModel, song: Song, lyrics: Float) {
                 if (song.album.isNotBlank()) Text(song.album, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodyMedium, color = scheme.primary.copy(alpha = .55f))
             }
-            Column(Modifier.fillMaxWidth()) {
-                DeskSeek(model, Modifier.fillMaxWidth())
-                Spacer(Modifier.height(16.dp))
-                InitialDeskControls(model, Modifier.fillMaxWidth())
-            }
+            DeskFooter(model)
         }
     }
 }
@@ -173,8 +119,16 @@ private fun InfoColumn(model: MusicViewModel, song: Song, lyrics: Float) {
 private fun BoldInfoColumn(model: MusicViewModel) {
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxWidth().weight(1f).clipToBounds()) { LyricsContent(model, compact = true) }
-        Spacer(Modifier.height(8.dp))
-        DeskControls(model, Modifier.fillMaxWidth().height(48.dp))
+        DeskFooter(model)
+    }
+}
+
+@Composable
+private fun DeskFooter(model: MusicViewModel) {
+    Column(Modifier.fillMaxWidth()) {
+        DeskSeek(model, Modifier.fillMaxWidth())
+        Spacer(Modifier.height(16.dp))
+        InitialDeskControls(model, Modifier.fillMaxWidth())
     }
 }
 
@@ -218,32 +172,6 @@ private fun BoldArtwork(model: MusicViewModel, song: Song, modifier: Modifier, o
                     BufferingArtwork(song, model.buffering, shape, Modifier.fillMaxSize())
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun DeskControls(model: MusicViewModel, modifier: Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilledTonalIconButton(onClick = model::previous, shape = CircleShape,
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = scheme.primary, contentColor = scheme.onPrimary),
-            modifier = Modifier.weight(1f).fillMaxHeight()) {
-            Icon(Icons.Rounded.SkipPrevious, "上一首", Modifier.size(24.dp))
-        }
-        FilledIconButton(onClick = model::togglePlay, shape = CircleShape,
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = scheme.tertiaryFixedDim, contentColor = scheme.onTertiaryFixed),
-            modifier = Modifier.weight(1f).fillMaxHeight()) {
-            Icon(if (model.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                if (model.playing) "暂停" else "播放", Modifier.size(28.dp))
-        }
-        FilledTonalIconButton(onClick = model::next, shape = CircleShape,
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = scheme.primary, contentColor = scheme.onPrimary),
-            modifier = Modifier.weight(1f).fillMaxHeight()) {
-            Icon(Icons.Rounded.SkipNext, "下一首", Modifier.size(24.dp))
         }
     }
 }

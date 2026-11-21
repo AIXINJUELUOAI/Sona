@@ -69,7 +69,7 @@ internal fun ArtistOverlay(model: MusicViewModel, origin: Song, exitProgress: Fl
     if (artist == null) {
         val back = rememberBackPreview(enabled = model.artistSong?.key == origin.key && !model.playerExpanded && model.detailSong == null && !model.queueVisible && !model.outputVisible) { model.closeArtist() }
         SideEffect { if (model.artistSong?.key == origin.key) model.artistBackPreviewing = back.gesturing || back.progress.value > 0f }
-        Surface(Modifier.fillMaxSize().backPreview(back, exitProgress, scaleAmount = 0f)) {
+        Surface(Modifier.fillMaxSize().backPreview(back, exitProgress, scaleAmount = if (model.richMotion) .1f else 0f)) {
             BoxWithConstraints {
                 val tileSize = featuredTileSize(maxWidth, maxHeight)
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = contentBottomPadding(model.current != null))) {
@@ -263,10 +263,10 @@ internal fun ArtistOverlay(model: MusicViewModel, origin: Song, exitProgress: Fl
             }
         }
         }
-        Box(Modifier.fillMaxSize().backPreview(artistBack, exitProgress, scaleAmount = 0f)) {
+        Box(Modifier.fillMaxSize().backPreview(artistBack, exitProgress, scaleAmount = if (model.richMotion) .1f else 0f)) {
             Content(null)
             AnimatedContent(targetState = album, modifier = Modifier.fillMaxSize(),
-                transitionSpec = { (EnterTransition.None togetherWith ExitTransition.None).using(SizeTransform(clip = false)) },
+                transitionSpec = { (EnterTransition.None togetherWith ExitTransition.None).using(null) },
                 label = "artist-album") { target ->
                 if (target != null) {
                     val albumBack = rememberBackPreview(enabled = canGoBack && album == target) { album = null }

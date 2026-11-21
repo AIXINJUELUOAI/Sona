@@ -17,12 +17,14 @@ internal class AudioPreloader(cache: Cache, upstream: DataSource.Factory, resolv
     // Resolve quality before cache lookup; requested variants never share unrelated bytes.
     // Playback never waits for a prefetch lock and does not copy local files into the cache.
     val playbackSource = androidx.media3.datasource.ResolvingDataSource.Factory(CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(upstream)
-        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).setCacheWriteDataSinkFactory(null), resolver)
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR), resolver)
     private val writerSource = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(upstream)
     private val worker = Executors.newSingleThreadExecutor()
     private var targets = emptyList<Uri>()
     @Volatile private var generation = 0
     @Volatile private var writer: CacheWriter? = null
+    @Volatile var writingSongId: Long? = null
+        private set
 
     // Called on the player's application thread; the worker only receives immutable URIs.
     fun update(player: Player) {
@@ -38,6 +40,7 @@ internal class AudioPreloader(cache: Cache, upstream: DataSource.Factory, resolv
             for (uri in upcoming) {
                 if (token != generation) break
                 try {
+                    writingSongId = uri.lastPathSegment?.toLongOrNull()
                     val spec = prefetchResolver.resolveDataSpec(DataSpec.Builder().setUri(uri).build())
                     if (token != generation) break
                     val task = CacheWriter(writerSource.createDataSource(), spec, null, null)
@@ -49,6 +52,7 @@ internal class AudioPreloader(cache: Cache, upstream: DataSource.Factory, resolv
                     if (token == generation) Log.w("AudioPreloader", "Prefetch skipped for $uri", e)
                 } finally {
                     writer = null
+                    writingSongId = null
                 }
             }
         }
