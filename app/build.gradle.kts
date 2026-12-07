@@ -50,6 +50,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.media3:media3-exoplayer:1.9.0")
     implementation("androidx.media3:media3-session:1.9.0")
+    implementation("io.github.proify.lyricon:provider:0.1.70")
     implementation("com.google.android.material:material:1.13.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.palette:palette:1.0.0")

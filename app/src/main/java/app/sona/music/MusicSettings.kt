@@ -7,6 +7,7 @@ import android.util.Base64
 import org.json.JSONArray
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -21,6 +22,12 @@ class MusicSettings(context: Context) {
     var mobileQuality: String
         get() = prefs.getString("mobile_quality", "standard") ?: "standard"
         set(value) { prefs.edit().putString("mobile_quality", value).apply() }
+    private val lyriconEnabledState = MutableStateFlow(prefs.getBoolean("lyricon_enabled", false))
+    internal val lyriconEnabled = lyriconEnabledState.asStateFlow()
+    internal fun setLyriconEnabled(value: Boolean) {
+        prefs.edit().putBoolean("lyricon_enabled", value).apply()
+        lyriconEnabledState.value = value
+    }
     internal var floatingLyrics: FloatingLyricsConfig
         get() = FloatingLyricsConfig.decode(prefs.getString("floating_lyrics", "").orEmpty())
         set(value) { prefs.edit().putString("floating_lyrics", value.bounded().encode()).apply() }
@@ -47,13 +54,20 @@ class MusicSettings(context: Context) {
         if (snapshot == null) edit.remove("playback") else edit.putString("playback", snapshot.encode())
         if (!edit.commit()) android.util.Log.w("SonaPlayback", "Playback snapshot persistence failed")
     }
+    private val localLyricRevisionState = MutableStateFlow(0L)
+    internal val localLyricRevision = localLyricRevisionState.asStateFlow()
     var lyricsTree: String
         get() = prefs.getString("lyrics_tree", "").orEmpty()
-        set(value) { prefs.edit().putString("lyrics_tree", value).apply() }
+        set(value) {
+            if (value == lyricsTree) return
+            prefs.edit().putString("lyrics_tree", value).apply()
+            localLyricRevisionState.update { it + 1 }
+        }
     fun lyricFile(songKey: String): String = prefs.getString("lyric_file:$songKey", "").orEmpty()
     fun setLyricFile(songKey: String, uri: String?) {
         if (uri == null) prefs.edit().remove("lyric_file:$songKey").apply()
         else prefs.edit().putString("lyric_file:$songKey", uri).apply()
+        localLyricRevisionState.update { it + 1 }
     }
     var theme: String
         get() = prefs.getString("theme", "dark").orEmpty()

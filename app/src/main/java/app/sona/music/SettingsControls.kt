@@ -59,12 +59,14 @@ internal fun SettingsRow(icon: ImageVector, title: String, description: String? 
 }
 
 @Composable
-internal fun SettingsToggle(icon: ImageVector, title: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
+internal fun SettingsToggle(icon: ImageVector, title: String, checked: Boolean, enabled: Boolean = true,
+    description: String? = null, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change).padding(16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
+            description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         SettingsSwitch(checked, enabled = enabled)
     }

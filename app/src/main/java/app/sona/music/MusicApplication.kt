@@ -19,4 +19,7 @@ class MusicApplication : Application() {
     internal val favorites by lazy { MusicFavorites(this) }
     val settings by lazy { MusicSettings(this) }
     val api by lazy { NeteaseApi({ settings.cookie }, { settings.cookie = it }) }
+    internal val localLyricsReader by lazy { LocalLyricsReader(this, settings) }
+    internal suspend fun loadLyrics(song: Song): LocalLyricContent =
+        if (song.isLocal) localLyricsReader.load(song) else LocalLyricContent(lines = api.lyrics(song.id))
 }
