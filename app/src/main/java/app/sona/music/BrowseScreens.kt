@@ -615,6 +615,9 @@ fun SettingsDrawer(model: MusicViewModel, drawerState: DrawerState, close: () ->
                 DrawerPreferences(model)
                 SettingsGroup("歌词") {
                     FloatingLyricsEntry(model) { close(); model.page = Page.FloatingLyrics }
+                    val lyriconEnabled by model.settings.lyriconEnabled.collectAsState()
+                    SettingsToggle(Icons.Rounded.Subtitles, "状态栏歌词（词幕）", lyriconEnabled,
+                        description = "需要在设备上启用词幕模块", change = model.settings::setLyriconEnabled)
                 }
             }
             }

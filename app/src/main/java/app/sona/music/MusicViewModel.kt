@@ -330,7 +330,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private var qrJob: Job? = null
     private var lyricJob: Job? = null
     private var lyricGeneration = 0
-    private val localLyricsReader = LocalLyricsReader(app, settings)
+    private val localLyricsReader get() = music.localLyricsReader
     private var controller: MediaController? = null
     private var uiActive = false
     private var positionJob: Job? = null
@@ -865,10 +865,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         lyricJob = viewModelScope.launch {
             lyricsLoading = true; lyricsError = null
             try {
-                val result = withContext(Dispatchers.IO) {
-                    if (song.isLocal) localLyricsReader.load(song)
-                    else LocalLyricContent(lines = api.lyrics(id))
-                }
+                val result = withContext(Dispatchers.IO) { music.loadLyrics(song) }
                 if (generation == lyricGeneration && current?.key == song.key) {
                     lyrics = result.lines; plainLyrics = result.text; lyricsSource = result.source
                 }

@@ -41,6 +41,7 @@ class PlaybackService : MediaSessionService() {
         const val QUEUE_SOURCE = "sona_queue_source"
     }
     private var session: MediaSession? = null
+    private var lyricon: LyriconOutput? = null
     private var lastNetworkPolicy = ""
     private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) { refreshQualityPolicy() }
@@ -317,9 +318,10 @@ class PlaybackService : MediaSessionService() {
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
             }).build()
-        (application as MusicApplication).floatingLyrics.attach(player)
+        val app = application as MusicApplication
+        app.floatingLyrics.attach(player)
+        lyricon = LyriconOutput(app, player, serviceScope)
         serviceScope.launch {
-            val app = application as MusicApplication
             snapshotFlow { listOf(app.floatingLyrics.options.enabled, app.favorites.cloud, app.favorites.local, app.favorites.changing) }.collect {
                 refreshButtons(player)
             }
@@ -344,6 +346,8 @@ class PlaybackService : MediaSessionService() {
         (application as MusicApplication).quality.policyChanged = null
         runCatching { getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
         serviceScope.cancel()
+        lyricon?.close()
+        lyricon = null
         (application as MusicApplication).floatingLyrics.detach()
         recordElapsed()
         storage.execute { (application as MusicApplication).settings.listeningHistory.flush() }

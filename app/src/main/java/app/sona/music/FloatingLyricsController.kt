@@ -232,10 +232,7 @@ internal class FloatingLyricsController(private val app: MusicApplication) {
             attemptedKey = current.key
             load = scope.launch {
                 try {
-                    val lines = withContext(Dispatchers.IO) {
-                        if (current.isLocal) LocalLyricsReader(app, app.settings).load(current).lines
-                        else app.api.lyrics(current.id)
-                    }
+                    val lines = withContext(Dispatchers.IO) { app.loadLyrics(current).lines }
                     if (songKey != current.key) return@launch
                     val duration = player?.duration?.takeIf { it != C.TIME_UNSET && it > 0 } ?: current.duration
                     loadedLines = lines
