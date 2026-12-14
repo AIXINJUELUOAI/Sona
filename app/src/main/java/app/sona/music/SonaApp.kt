@@ -22,14 +22,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -38,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.graphics.shapes.Morph
+import coil.imageLoader
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -63,7 +68,20 @@ fun SonaApp(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
 @Composable
 private fun SonaContent(model: MusicViewModel, dark: Boolean, systemScheme: ColorScheme) {
     val songScheme = rememberCoverScheme(if (model.playerSystemColors) null else model.current?.cover, dark, systemScheme,
-        fadeMillis = if (model.richMotion) 600 else 150)
+        fadeMillis = if (model.richMotion) 600 else 150, player = true)
+    // Warm the expanded artwork only after the initial frame, without composing a hidden player.
+    val app = LocalView.current.context.applicationContext
+    val currentCover = model.current?.cover
+    LaunchedEffect(currentCover, localArtworkRevision) {
+        if (currentCover.isNullOrBlank() || model.playerExpanded) return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        if (!model.playerExpanded) {
+            val size = app.resources.displayMetrics.widthPixels.coerceAtLeast(1)
+            val revision = if (currentCover.startsWith("content://media/")) localArtworkRevision else 0L
+            app.imageLoader.execute(artworkRequest(app, currentCover, revision).size(size).build())
+        }
+    }
     val snackbar = remember { SnackbarHostState() }
     val homeScroll = rememberLazyListState()
     // Back previews and the restored home must start at the same carousel position.
@@ -105,10 +123,18 @@ private fun SonaContent(model: MusicViewModel, dark: Boolean, systemScheme: Colo
         if (model.error == message) model.error = null
     }
     val expanded = model.playerExpanded && model.current != null
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            focus.clearFocus(force = true)
+            keyboard?.hide()
+        }
+    }
     val view = LocalView.current
     val activity = LocalActivity.current
     val systemBarSurface = if (expanded) songScheme.primaryContainer else systemScheme.surface
-    SideEffect {
+    LaunchedEffect(activity, view, systemBarSurface.luminance() > 0.5f) {
         activity?.window?.let { window ->
             window.navigationBarColor = android.graphics.Color.TRANSPARENT
             window.navigationBarDividerColor = android.graphics.Color.TRANSPARENT
@@ -213,8 +239,8 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
         else MaterialShapes.Square
     // Normalized before morphing, the same way the framework's loading indicator does it, so shapes
     // with different vertex counts can still morph into the circular mini-player cover.
-    val coverMorph = remember(playerCover) {
-        runCatching { Morph(playerCover.normalized(), MaterialShapes.Circle.normalized()) }.getOrNull()
+    val coverMorph = remember(playerCover, rich, model.boldPlayer) {
+        if (!rich || !model.boldPlayer) null else runCatching { Morph(playerCover.normalized(), MaterialShapes.Circle.normalized()) }.getOrNull()
     }
     val coverProgress by playerTransition.animateFloat({ motion.defaultSpatialSpec() }, label = "cover-shape") {
         if (it) 0f else 1f
@@ -264,10 +290,7 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
         }
     }
         model.current?.let { song ->
-            // Transform the overlay and all its shared children together, not just the
-            // normal player layer. Keep browse content outside this transformed scope.
-            SharedTransitionLayout(Modifier.fillMaxSize().backPreview(playerBackPreview,
-                scaleAmount = if (rich) .1f else 0f) {
+            val backProgress = {
                 val remaining = if (!expanded && playerBackPreview.committed) {
                     if (!playerState.targetState) {
                         // Spatial springs reach their destination before the shared timeline's
@@ -278,32 +301,38 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
                     } else 1f
                 } else 1f
                 playerBackPreview.progress.value * remaining
-            }) {
+            }
+            val latestBackProgress by rememberUpdatedState(backProgress)
+            val shadow = remember(playerBackPreview) { PlayerShadow(playerBackPreview) { latestBackProgress() } }
+            // Keep the caster outside the overlay, both content fades and the back gesture clip.
+            SharedTransitionLayout(Modifier.fillMaxSize()
+                .drawBehind {
+                    with(shadow) { drawShadow(rich, if (rich) 0f else sheetProgress) }
+                }
+                .backPreview(playerBackPreview, scaleAmount = if (rich) .1f else 0f, progress = backProgress)
+                .onPlaced { shadow.root = it }) {
                 val shared = this
                 MaterialTheme(colorScheme = songScheme) {
                     // The outgoing full-screen Surface still receives touches during its fade.
                     // Give the returning mini player priority so a new tap can reverse the morph.
                     playerTransition.AnimatedVisibility({ !it }, Modifier.align(Alignment.BottomCenter).zIndex(if (expanded) 0f else 1f),
                         enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
+                        DisposableEffect(shadow) { onDispose { shadow.clearBounds() } }
                         MiniPlayer(model, song, Modifier.navigationBarsPadding().imePadding().padding(horizontal = 16.dp, vertical = 12.dp)
                             .testTag("floating-player")
                             .then(if (rich) Modifier.sharedBounds(shared.rememberSharedContentState("player-container"), this,
                                 boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() },
                                 resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(ContentScale.FillBounds),
-                                clipInOverlayDuringTransition = OverlayClip(CircleShape)) else Modifier),
-                            shared, this, coverShape, rich)
+                                clipInOverlayDuringTransition = shadow) else Modifier),
+                            shared, this, coverShape, rich, shadow)
                     }
                     playerTransition.AnimatedVisibility({ it }, Modifier.fillMaxSize(),
                         enter = fadeIn(motion.defaultEffectsSpec()), exit = fadeOut(motion.fastEffectsSpec())) {
-                        val cornerProgress by transition.animateFloat({ motion.defaultSpatialSpec() }, label = "player-corner") {
-                            if (it == EnterExitState.Visible) 0f else 1f
-                        }
-                        val corner = 32.dp * cornerProgress.coerceIn(0f, 1f)
                         Surface(modifier = Modifier.fillMaxSize().testTag("expanded-player")
                             .then(if (rich) Modifier.sharedBounds(shared.rememberSharedContentState("player-container"), this,
                                 boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() },
                                 resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(ContentScale.FillBounds),
-                                clipInOverlayDuringTransition = OverlayClip(RoundedCornerShape(corner))) else Modifier)
+                                clipInOverlayDuringTransition = shadow) else Modifier)
                             .graphicsLayer {
                                 if (!rich) {
                                     // Reduced motion: the page itself rises and settles instead of
@@ -330,7 +359,7 @@ private fun BoxScope.PlayerOverlay(model: MusicViewModel, songScheme: ColorSchem
 @Composable
 private fun MiniPlayer(
     model: MusicViewModel, song: Song, modifier: Modifier,
-    shared: SharedTransitionScope, visibility: AnimatedVisibilityScope, coverShape: Shape, rich: Boolean = true
+    shared: SharedTransitionScope, visibility: AnimatedVisibilityScope, coverShape: Shape, rich: Boolean, shadow: PlayerShadow
 ) {
     val motion = MaterialTheme.motionScheme
     val scheme = MaterialTheme.colorScheme
@@ -342,9 +371,13 @@ private fun MiniPlayer(
     val offset by animateFloatAsState(if (dragging) drag else 0f, if (dragging) snap() else motion.fastSpatialSpec(), label = "mini-drag")
     with(shared) {
         Surface(onClick = { model.playerExpanded = true }, color = scheme.primaryContainer, contentColor = scheme.onPrimaryContainer,
-            shape = RoundedCornerShape(32.dp), shadowElevation = 6.dp,
-            modifier = modifier.fillMaxWidth().height(64.dp)
-                .graphicsLayer { translationX = offset * 0.18f; scaleX = 1f + (abs(offset) / threshold).coerceAtMost(1f) * 0.025f }
+            shape = CircleShape,
+            modifier = modifier.fillMaxWidth().height(MiniPlayerHeight)
+                .graphicsLayer {
+                    translationX = offset * 0.18f
+                    scaleX = 1f + (abs(offset) / threshold).coerceAtMost(1f) * 0.025f
+                }
+                .then(shadow.trackBounds())
                 .draggable(state = rememberDraggableState {
                     drag = (drag + it).coerceIn(-threshold * 1.6f, threshold * 1.6f)
                     val passed = abs(drag) >= threshold

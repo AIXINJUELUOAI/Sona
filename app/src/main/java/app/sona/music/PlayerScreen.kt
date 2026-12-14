@@ -3,6 +3,7 @@ package app.sona.music
 
 import androidx.compose.animation.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -267,13 +268,6 @@ private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, vis
     val displayedBold = model.boldPlayer
     val motion = MaterialTheme.motionScheme
     val scheme = MaterialTheme.colorScheme
-    val playInteraction = remember { MutableInteractionSource() }
-    val prevInteraction = remember { MutableInteractionSource() }
-    val nextInteraction = remember { MutableInteractionSource() }
-    val haptics = LocalHapticFeedback.current
-    val playPressed by playInteraction.collectIsPressedAsState()
-    val playScale by animateFloatAsState(if (playPressed) .96f else 1f,
-        motion.fastSpatialSpec(), label = "play-press-scale")
     val timeLineHeight = with(LocalDensity.current) { MaterialTheme.typography.labelLarge.lineHeight.toDp() }
     with(shared) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -299,30 +293,6 @@ private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, vis
             val contentHeight = (maxHeight - footerHeight).coerceAtLeast(0.dp)
             val contentInset = if (compact) ((contentHeight - maxWidth) / 2)
                 .coerceIn(sectionSpacing, sectionSpacing * 1.5f) else 0.dp
-            // Press feedback on the transport: the touched key gathers width while the other two
-            // give way, and its corners tighten. Both follow the finger, so nothing lags the audio.
-            val prevPressed by prevInteraction.collectIsPressedAsState()
-            val nextPressed by nextInteraction.collectIsPressedAsState()
-            // Hold the pressed shape for a beat after release so a quick tap still reads as a
-            // deliberate press instead of a blink.
-            val prevLatched = pressLatch(prevPressed)
-            val nextLatched = pressLatch(nextPressed)
-            val playLatched = pressLatch(playPressed)
-            val anyTransportPressed = prevLatched || nextLatched || playLatched
-            val weightSpec = motion.fastSpatialSpec<Float>()
-            val prevWeight by animateFloatAsState(
-                if (prevLatched) 1.12f else if (anyTransportPressed) .9f else 1f, weightSpec, label = "prev-weight")
-            val playWeight by animateFloatAsState(
-                if (playLatched) 1.12f else if (anyTransportPressed) .9f else 1f, weightSpec, label = "play-weight")
-            val nextWeight by animateFloatAsState(
-                if (nextLatched) 1.12f else if (anyTransportPressed) .9f else 1f, weightSpec, label = "next-weight")
-            val cornerSpec = motion.fastSpatialSpec<Dp>()
-            val prevCorner by animateDpAsState(
-                if (prevLatched) controlHeight * .26f else controlHeight * .5f, cornerSpec, label = "prev-corner")
-            val playCorner by animateDpAsState(
-                if (playLatched) controlHeight * .26f else controlHeight * .5f, cornerSpec, label = "play-corner")
-            val nextCorner by animateDpAsState(
-                if (nextLatched) controlHeight * .26f else controlHeight * .5f, cornerSpec, label = "next-corner")
             Column(Modifier.fillMaxSize().padding(bottom = bottomPadding)) {
                 SongHero(song, model.position, model.duration, Modifier.weight(1f).padding(vertical = contentInset),
                     buffering = model.buffering, coverShape = coverShape, classic = !displayedBold, compactWindow = compact,
@@ -365,40 +335,84 @@ private fun NowPlaying(model: MusicViewModel, shared: SharedTransitionScope, vis
                     }
                 }
                 Spacer(Modifier.height(sectionSpacing))
-                Row(Modifier.width(controlWidth).align(Alignment.CenterHorizontally).height(controlHeight),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalIconButton(onClick = model::previous, shape = RoundedCornerShape(prevCorner),
-                        interactionSource = prevInteraction,
-                        modifier = Modifier.weight(prevWeight).height(controlHeight),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = scheme.primary,
-                            contentColor = scheme.onPrimary)) { Icon(Icons.Rounded.SkipPrevious, "上一首", Modifier.size(skipIconSize)) }
-                    FilledIconButton(onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                        model.togglePlay()
-                    }, shape = RoundedCornerShape(playCorner), interactionSource = playInteraction,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = scheme.tertiaryFixedDim,
-                            contentColor = scheme.onTertiaryFixed),
-                        modifier = Modifier.weight(playWeight).height(controlHeight).graphicsLayer { scaleX = playScale; scaleY = playScale }
-                            .sharedBounds(rememberSharedContentState("play-button"), visibility, boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() })) {
-                        Icon(if (model.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (model.playing) "暂停" else "播放", Modifier.size(playIconSize))
-                    }
-                    FilledTonalIconButton(onClick = model::next, shape = RoundedCornerShape(nextCorner),
-                        interactionSource = nextInteraction,
-                        modifier = Modifier.weight(nextWeight).height(controlHeight),
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = scheme.primary,
-                            contentColor = scheme.onPrimary)) { Icon(Icons.Rounded.SkipNext, "下一首", Modifier.size(skipIconSize)) }
-                }
+                PlayerTransportControls(
+                    model, Modifier.width(controlWidth).align(Alignment.CenterHorizontally).height(controlHeight),
+                    playHeight = controlHeight, skipHeight = controlHeight,
+                    playIconSize = playIconSize, skipIconSize = skipIconSize, spacing = 8.dp,
+                    playModifier = Modifier.sharedBounds(rememberSharedContentState("play-button"), visibility,
+                        boundsTransform = { _, _ -> motion.defaultSpatialSpec<Rect>() }))
                 Spacer(Modifier.height(sectionSpacing))
                 PlayerModeBar(model.shuffled, model.repeat, model.isLiked(song), { model.setPlaybackMode(it, PlaybackOrigin.OutsideList) },
                     { model.lyricsVisible = true }, model::toggleLike,
                     Modifier.align(Alignment.CenterHorizontally).padding(top = modeTopPadding)
                         .then(if (compact) Modifier.width(compactModeBarWidth) else Modifier.widthIn(max = 296.dp).fillMaxWidth(.86f)),
-                    height = modeBarHeight)
+                    height = modeBarHeight, onLyricsLongPress = model::openDeskPlayer)
             }
         }
+    }
+}
+
+@Composable
+internal fun PlayerTransportControls(model: MusicViewModel, modifier: Modifier,
+    playHeight: Dp, skipHeight: Dp, playIconSize: Dp, skipIconSize: Dp, spacing: Dp,
+    playModifier: Modifier = Modifier) {
+    val motion = MaterialTheme.motionScheme
+    val scheme = MaterialTheme.colorScheme
+    val playInteraction = remember { MutableInteractionSource() }
+    val prevInteraction = remember { MutableInteractionSource() }
+    val nextInteraction = remember { MutableInteractionSource() }
+    val haptics = LocalHapticFeedback.current
+    val playPressed by playInteraction.collectIsPressedAsState()
+    val playScale by animateFloatAsState(if (playPressed) .96f else 1f,
+        motion.fastSpatialSpec(), label = "play-press-scale")
+    // Press feedback on the transport: the touched key gathers width while the other two
+    // give way, and its corners tighten. Both follow the finger, so nothing lags the audio.
+    val prevPressed by prevInteraction.collectIsPressedAsState()
+    val nextPressed by nextInteraction.collectIsPressedAsState()
+    // Hold the pressed shape for a beat after release so a quick tap still reads as a
+    // deliberate press instead of a blink.
+    val prevLatched = pressLatch(prevPressed)
+    val nextLatched = pressLatch(nextPressed)
+    val playLatched = pressLatch(playPressed)
+    val anyTransportPressed = prevLatched || nextLatched || playLatched
+    val weightSpec = motion.fastSpatialSpec<Float>()
+    val prevWeight by animateFloatAsState(
+        if (prevLatched) 1.12f else if (anyTransportPressed) .9f else 1f, weightSpec, label = "prev-weight")
+    val playWeight by animateFloatAsState(
+        if (playLatched) 1.12f else if (anyTransportPressed) .9f else 1f, weightSpec, label = "play-weight")
+    val nextWeight by animateFloatAsState(
+        if (nextLatched) 1.12f else if (anyTransportPressed) .9f else 1f, weightSpec, label = "next-weight")
+    val cornerSpec = motion.fastSpatialSpec<Dp>()
+    val prevCorner by animateDpAsState(
+        if (prevLatched) skipHeight * .26f else skipHeight * .5f, cornerSpec, label = "prev-corner")
+    val playCorner by animateDpAsState(
+        if (playLatched) playHeight * .26f else playHeight * .5f, cornerSpec, label = "play-corner")
+    val nextCorner by animateDpAsState(
+        if (nextLatched) skipHeight * .26f else skipHeight * .5f, cornerSpec, label = "next-corner")
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(spacing), verticalAlignment = Alignment.CenterVertically) {
+        FilledTonalIconButton(onClick = model::previous, shape = RoundedCornerShape(prevCorner),
+            interactionSource = prevInteraction,
+            modifier = Modifier.weight(prevWeight).height(skipHeight),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = scheme.primary,
+                contentColor = scheme.onPrimary)) { Icon(Icons.Rounded.SkipPrevious, "上一首", Modifier.size(skipIconSize)) }
+        FilledIconButton(onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+            model.togglePlay()
+        }, shape = RoundedCornerShape(playCorner), interactionSource = playInteraction,
+            colors = IconButtonDefaults.filledIconButtonColors(
+                containerColor = scheme.tertiaryFixedDim,
+                contentColor = scheme.onTertiaryFixed),
+            modifier = Modifier.weight(playWeight).height(playHeight).graphicsLayer { scaleX = playScale; scaleY = playScale }
+                .then(playModifier)) {
+            Icon(if (model.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (model.playing) "暂停" else "播放", Modifier.size(playIconSize))
+        }
+        FilledTonalIconButton(onClick = model::next, shape = RoundedCornerShape(nextCorner),
+            interactionSource = nextInteraction,
+            modifier = Modifier.weight(nextWeight).height(skipHeight),
+            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = scheme.primary,
+                contentColor = scheme.onPrimary)) { Icon(Icons.Rounded.SkipNext, "下一首", Modifier.size(skipIconSize)) }
     }
 }
 
@@ -480,8 +494,8 @@ internal fun SongHero(song: Song, position: Long, duration: Long,
         val titleMeasureStyle = MaterialTheme.typography.displayLarge
         val titleWidth = if (compactBoldTitle) (maxWidth - boldCoverSize - 12.dp).coerceAtLeast(1.dp)
             else maxWidth * titleFraction
-        val singleLineFits = remember(title, titleMaxFont, titleWidth, density, measurer, titleMeasureStyle) {
-            title.boldColumns == null && !title.isShortCjk && !title.isLongCjk &&
+        val singleLineFits = remember(classic, title, titleMaxFont, titleWidth, density, measurer, titleMeasureStyle) {
+            !classic && title.boldColumns == null && !title.isShortCjk && !title.isLongCjk &&
             '\n' !in title.boldText && measurer.measure(title.boldText,
                 style = titleMeasureStyle.copy(fontSize = (titleMaxFont.value * .70f).coerceAtLeast(24f).sp,
                     fontWeight = FontWeight.Black), softWrap = false, maxLines = 1).size.width <=
@@ -633,7 +647,8 @@ private val PlayerModeBarHeight = 58.dp
 
 @Composable
 internal fun PlayerModeBar(shuffled: Boolean, repeat: Int, liked: Boolean, onMode: (PlaybackMode) -> Unit,
-    onLyrics: () -> Unit, onLike: () -> Unit, modifier: Modifier = Modifier, height: Dp = PlayerModeBarHeight) {
+    onLyrics: () -> Unit, onLike: () -> Unit, modifier: Modifier = Modifier, height: Dp = PlayerModeBarHeight,
+    onLyricsLongPress: (() -> Unit)? = null) {
     val scheme = MaterialTheme.colorScheme
     val barHeight = height.coerceAtLeast(48.dp)
     val scale = barHeight / PlayerModeBarHeight
@@ -679,7 +694,9 @@ internal fun PlayerModeBar(shuffled: Boolean, repeat: Int, liked: Boolean, onMod
         }
         // The capsule's recipe, wrapped into a circle: track-coloured disc, 5dp inset, glass chip.
         // A glass fill alone would show the page colour through it and read as purple.
-        Surface(onClick = onLyrics, modifier = Modifier.size(barHeight), shape = CircleShape,
+        Surface(modifier = Modifier.size(barHeight).clip(CircleShape).combinedClickable(
+            role = Role.Button, onClick = onLyrics, onLongClick = onLyricsLongPress,
+            onLongClickLabel = if (onLyricsLongPress != null) "打开横屏播放器" else null), shape = CircleShape,
             color = scheme.surfaceContainerLowest.copy(alpha = .7f), contentColor = scheme.primary) {
             Box(Modifier.fillMaxSize().padding(frameInset)
                 .background(scheme.onSurface.copy(alpha = .07f), CircleShape), contentAlignment = Alignment.Center) {

@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val sonaVersionCode = providers.gradleProperty("sonaVersionCode").orNull?.toIntOrNull() ?: 60
+val sonaVersionCode = providers.gradleProperty("sonaVersionCode").orNull?.toIntOrNull() ?: 75
 val sonaVersionName = providers.gradleProperty("sonaVersionName").orNull ?: "1.0 Beta"
 
 android {
@@ -50,6 +50,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.media3:media3-exoplayer:1.9.0")
     implementation("androidx.media3:media3-session:1.9.0")
+    implementation("androidx.car.app:app:1.7.0")
     implementation("com.google.android.material:material:1.13.0")
     implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.palette:palette:1.0.0")

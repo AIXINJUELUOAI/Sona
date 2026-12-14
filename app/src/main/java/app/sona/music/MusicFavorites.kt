@@ -14,32 +14,69 @@ internal class MusicFavorites(private val app: MusicApplication) {
     var profile by mutableStateOf<Profile?>(null)
         private set
     private var confirmedCloud by mutableStateOf(emptySet<Long>())
-    private class PendingFavorite(val liked: Boolean)
+    private class PendingFavorite(val liked: Boolean, val at: Long = System.currentTimeMillis())
     private val pendingCloud = mutableStateMapOf<Long, PendingFavorite>()
     val cloud: Set<Long>
         get() = if (pendingCloud.isEmpty()) confirmedCloud else confirmedCloud.toMutableSet().apply {
             pendingCloud.forEach { (id, request) -> if (request.liked) add(id) else remove(id) }
         }
     var local by mutableStateOf(app.settings.localFavorites())
+    var localTimes by mutableStateOf(app.settings.favoriteTimes())
+        private set
+    private var recordedCloudTimes by mutableStateOf(emptyMap<String, Long>())
+    var cloudOrder by mutableStateOf(emptyList<Long>())
+        private set
+    private var remoteCloudTimes by mutableStateOf(emptyMap<String, Long>())
+    val cloudTimes: Map<String, Long> get() = recordedCloudTimes + remoteCloudTimes
     val changing: Boolean get() = pendingCloud.isNotEmpty()
     private var loadedFor: Long? = null
     private var generation = 0
+    private var cloudTimesVersion = 0
     private val mutex = Mutex()
+
+    fun restoreHome(data: HomeCache) {
+        if (profile != null || generation != 0 || data.user == null) return
+        updateProfile(data.user)
+        confirmedCloud = data.likes
+        // Do not mark the cache as server-confirmed; a real refresh still has to run.
+    }
 
     fun updateProfile(user: Profile?) {
         if (user == null || profile?.id != user.id) {
             generation++; loadedFor = null; confirmedCloud = emptySet(); pendingCloud.clear()
+            recordedCloudTimes = user?.let { app.settings.favoriteTimes(it.id) }.orEmpty()
+            remoteCloudTimes = emptyMap(); cloudOrder = emptyList()
         }
         profile = user
     }
-    fun replaceCloud(ids: Set<Long>) { confirmedCloud = ids; loadedFor = profile?.id }
+    private fun saveCloudTimes(accountId: Long, times: Map<String, Long>) {
+        if (times == recordedCloudTimes) return
+        app.settings.setCloudFavoriteTimes(accountId, times)
+        recordedCloudTimes = times
+    }
+    fun replaceCloud(ids: Set<Long>) {
+        confirmedCloud = ids
+        loadedFor = profile?.id
+        profile?.id?.let { accountId -> saveCloudTimes(accountId, recordedCloudTimes.filterKeys { it.toLongOrNull()?.let(ids::contains) == true }) }
+        remoteCloudTimes = remoteCloudTimes.filterKeys { it.toLongOrNull()?.let(ids::contains) == true }
+    }
+    suspend fun refreshCloudTimes(user: Profile) {
+        val accountGeneration = generation
+        val version = cloudTimesVersion
+        val times = withContext(Dispatchers.IO) { app.api.favoriteTrackTimes(user.id) }
+        if (generation == accountGeneration && profile?.id == user.id && cloudTimesVersion == version) {
+            cloudOrder = times.ids
+            remoteCloudTimes = times.times
+        }
+    }
     fun isLiked(song: Song) = if (song.isLocal) song.key in local else song.id in cloud
 
     suspend fun refresh(force: Boolean = true) = mutex.withLock {
         if (!force && profile != null && loadedFor == profile?.id) return@withLock
         val start = generation
+        val session = app.settings.sessionVersion
         val user = withContext(Dispatchers.IO) { if (app.settings.cookie.isBlank()) null else app.api.profile() }
-        if (generation != start) return@withLock
+        if (generation != start || session != app.settings.sessionVersion) return@withLock
         // Account information remains usable if loading the favorite list fails separately.
         updateProfile(user)
         if (user == null) { replaceCloud(emptySet()); return@withLock }
@@ -61,7 +98,9 @@ internal class MusicFavorites(private val app: MusicApplication) {
             val next = !isLiked(song)
             local = if (next) local + song.key else local - song.key
             try {
-                app.settings.setLocalFavorite(song, next)
+                val times = if (next) localTimes + (song.key to System.currentTimeMillis()) else localTimes - song.key
+                app.settings.setLocalFavorite(song, next, times)
+                localTimes = times
             } catch (e: Exception) {
                 local = previous
                 throw e
@@ -92,6 +131,10 @@ internal class MusicFavorites(private val app: MusicApplication) {
                 withContext(Dispatchers.IO) { app.api.like(song.id, request.liked, user.id) }
                 check(generation == start && profile?.id == user.id) { "账号已切换，请重试" }
                 confirmedCloud = if (request.liked) confirmedCloud + song.id else confirmedCloud - song.id
+                cloudTimesVersion++
+                cloudOrder = cloudOrder - song.id
+                remoteCloudTimes = remoteCloudTimes - song.key
+                saveCloudTimes(user.id, if (request.liked) recordedCloudTimes + (song.key to request.at) else recordedCloudTimes - song.key)
                 request.liked
             }
         } finally {

@@ -11,13 +11,7 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.SkipNext
-import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -50,7 +44,7 @@ import androidx.compose.ui.unit.sp
 internal fun DeskPlayerScreen(model: MusicViewModel) {
     val song = model.current ?: return
     val scheme = MaterialTheme.colorScheme
-    BackHandler(enabled = model.detailSong == null && !model.queueVisible && !model.outputVisible) { model.playerExpanded = false }
+    BackHandler(enabled = model.detailSong == null && !model.queueVisible && !model.outputVisible) { model.closeDeskPlayer() }
     val bold = model.boldPlayer
     val onSwitchStyle: (() -> Unit)? = if (model.playerStyleMode == PlayerStyleMode.TapToSwitch)
         ({ model.togglePlayerStyle(bold) }) else null
@@ -128,7 +122,8 @@ private fun DeskFooter(model: MusicViewModel) {
     Column(Modifier.fillMaxWidth()) {
         DeskSeek(model, Modifier.fillMaxWidth())
         Spacer(Modifier.height(16.dp))
-        InitialDeskControls(model, Modifier.fillMaxWidth())
+        PlayerTransportControls(model, Modifier.fillMaxWidth(), playHeight = 72.dp, skipHeight = 64.dp,
+            playIconSize = 36.dp, skipIconSize = 30.dp, spacing = 16.dp)
     }
 }
 
@@ -147,7 +142,7 @@ private fun BoldArtwork(model: MusicViewModel, song: Song, modifier: Modifier, o
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.TopStart) {
                 // Native balanced wrapping handles CJK and mixed-language titles with one rule.
-                BasicText(title.main, Modifier.fillMaxWidth().clickable { model.showDetails(song) },
+                BasicText(title.main, Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.displayLarge.copy(color = scheme.primary,
                         fontWeight = FontWeight.Black, lineHeight = TextUnit.Unspecified,
                         lineBreak = LineBreak.Heading),
@@ -161,7 +156,7 @@ private fun BoldArtwork(model: MusicViewModel, song: Song, modifier: Modifier, o
                     Text(title.version, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.titleMedium, color = scheme.onSurfaceVariant)
                     Box(Modifier.fillMaxWidth().height(artistHeight), contentAlignment = Alignment.BottomStart) {
-                        Text(song.artist, modifier = Modifier.clickable { if (model.boldPlayer) model.showDetails(song) else model.showArtist(song) }, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        Text(song.artist, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                     Text(song.album, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -185,32 +180,6 @@ private fun DeskSeek(model: MusicViewModel, modifier: Modifier) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatTime(model.position), style = MaterialTheme.typography.labelLarge, color = scheme.primary)
             Text(formatTime(model.duration), style = MaterialTheme.typography.labelLarge, color = scheme.primary)
-        }
-    }
-}
-
-@Composable
-private fun InitialDeskControls(model: MusicViewModel, modifier: Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilledTonalIconButton(onClick = model::previous, shape = CircleShape,
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = scheme.primary, contentColor = scheme.onPrimary),
-            modifier = Modifier.weight(1f).height(64.dp)) {
-            Icon(Icons.Rounded.SkipPrevious, "上一首", Modifier.size(30.dp))
-        }
-        FilledIconButton(onClick = model::togglePlay, shape = CircleShape,
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = scheme.tertiaryFixedDim, contentColor = scheme.onTertiaryFixed),
-            modifier = Modifier.weight(1f).height(72.dp)) {
-            Icon(if (model.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                if (model.playing) "暂停" else "播放", Modifier.size(36.dp))
-        }
-        FilledTonalIconButton(onClick = model::next, shape = CircleShape,
-            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                containerColor = scheme.primary, contentColor = scheme.onPrimary),
-            modifier = Modifier.weight(1f).height(64.dp)) {
-            Icon(Icons.Rounded.SkipNext, "下一首", Modifier.size(30.dp))
         }
     }
 }

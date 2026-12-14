@@ -94,10 +94,13 @@ class NeteaseApi(private val readSession: () -> String, private val saveSession:
         .optJSONArray("songs") ?: JSONArray()).objects().map(::parseSong)
     fun recommendations() = (request("/v3/discovery/recommend/songs").optJSONObject("data")?.optJSONArray("dailySongs") ?: JSONArray()).objects().map(::parseSong)
     fun discovery() = (request("/personalized/playlist", mapOf("limit" to 12, "total" to true, "n" to 1000)).optJSONArray("result") ?: JSONArray()).objects().map(::parseList)
-    fun lists(uid: Long) = (request("/user/playlist", mapOf("uid" to uid, "limit" to 100, "offset" to 0)).optJSONArray("playlist") ?: JSONArray()).objects().map(::parseList)
-    fun tracks(id: Long, offset: Int = 0): List<Song> {
-        val detail = request("/v6/playlist/detail", mapOf("id" to id, "n" to 100000, "s" to 0), plain = true).getJSONObject("playlist")
-        val ids = (detail.optJSONArray("trackIds") ?: JSONArray()).objects().drop(offset).take(100).map { it.getLong("id") }
+    private fun userPlaylists(uid: Long, offset: Int = 0) = request("/user/playlist", mapOf("uid" to uid, "limit" to 100, "offset" to offset))
+    fun lists(uid: Long) = userPlaylists(uid).optJSONArray("playlist")?.objects().orEmpty().map(::parseList)
+    private fun playlistDetail(id: Long) = request("/v6/playlist/detail", mapOf("id" to id, "n" to 100000, "s" to 0), plain = true).getJSONObject("playlist")
+    fun playlistIds(id: Long): List<Long> = playlistDetail(id).optJSONArray("trackIds")?.objects().orEmpty()
+        .map { it.getLong("id") }.distinct()
+    fun tracks(id: Long, offset: Int = 0): List<Song> = tracks(playlistIds(id).drop(offset).take(100))
+    fun tracks(ids: List<Long>): List<Song> {
         if (ids.isEmpty()) return emptyList()
         val indexed = songDetails(ids).associateBy { it.id }
         return ids.mapNotNull(indexed::get)
@@ -113,6 +116,34 @@ class NeteaseApi(private val readSession: () -> String, private val saveSession:
     fun liked(uid: Long): Set<Long> {
         val ids = request("/song/like/get", mapOf("uid" to uid)).optJSONArray("ids") ?: JSONArray()
         return (0 until ids.length()).map { ids.getLong(it) }.toSet()
+    }
+    internal fun favoriteTrackTimes(uid: Long): FavoriteTracks {
+        fun JSONObject.isFavorites() = optInt("specialType") == 5 &&
+            optLong("userId", optJSONObject("creator")?.optLong("userId") ?: 0L) == uid
+        var offset = 0
+        val seen = mutableSetOf<Long>()
+        while (true) {
+            val response = userPlaylists(uid, offset)
+            val playlists = response.optJSONArray("playlist")?.objects().orEmpty()
+            val matches = playlists.filter { it.isFavorites() }.map { it.optLong("id") }.filter { it > 0 }.distinct()
+            if (matches.size > 1) return FavoriteTracks()
+            val favoriteId = matches.singleOrNull()
+            if (favoriteId != null) {
+                val detail = playlistDetail(favoriteId)
+                if (detail.optLong("id") != favoriteId || !detail.isFavorites()) return FavoriteTracks()
+                val latest = System.currentTimeMillis() + 86_400_000
+                // at is the track's playlist-add time in milliseconds; missing entries stay undated.
+                val tracks = detail.optJSONArray("trackIds")?.objects().orEmpty()
+                val times = tracks.mapNotNull { track ->
+                    val id = track.optLong("id")
+                    val time = track.optLong("at")
+                    if (id > 0 && time in 1_000_000_000_000L..latest) id.toString() to time else null
+                }.toMap()
+                return FavoriteTracks(tracks.map { it.optLong("id") }.filter { it > 0 }.distinct(), times)
+            }
+            if (!response.optBoolean("more") || !seen.addAll(playlists.map { it.optLong("id") })) return FavoriteTracks()
+            offset += 100
+        }
     }
     fun like(id: Long, liked: Boolean, uid: Long) {
         request("/song/like", mapOf("trackId" to id, "userid" to uid, "like" to liked), eapi = true)

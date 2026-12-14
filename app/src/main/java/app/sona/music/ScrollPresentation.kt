@@ -39,14 +39,25 @@ internal fun Modifier.scrollViewport(horizontalInset: Dp = 0.dp, topInset: Dp = 
 internal fun LocatePlayingButton(state: LazyListState, songs: List<Song>, currentKey: String?,
     leadingItems: Int = 0, bottomInset: Dp = 0.dp, enabled: Boolean = true,
     alwaysVisible: Boolean = false) {
+    val locate = rememberLocatePlayingAction(state, songs, currentKey, leadingItems, bottomInset)
+    if (locate == null && !alwaysVisible) return
+    FilledTonalIconButton(onClick = { locate?.invoke() }, enabled = enabled && locate != null,
+        modifier = Modifier.size(48.dp)) {
+        Icon(Icons.Rounded.MyLocation, "定位当前播放")
+    }
+}
+
+@Composable
+internal fun rememberLocatePlayingAction(state: LazyListState, songs: List<Song>, currentKey: String?,
+    leadingItems: Int = 0, bottomInset: Dp = 0.dp): (() -> Unit)? {
     val songIndex = remember(songs, currentKey) { songs.indexOfFirst { it.key == currentKey } }
-    val index = if (songIndex >= 0) songIndex + leadingItems else -1
     val scope = rememberCoroutineScope()
     val bottomPx = with(LocalDensity.current) { bottomInset.roundToPx() }
     var job by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(songs, currentKey, leadingItems) { job?.cancel() }
-    if (index < 0 && !alwaysVisible) return
-    FilledTonalIconButton(onClick = {
+    if (songIndex < 0) return null
+    val index = songIndex + leadingItems
+    return {
         job?.cancel()
         job = scope.launch {
             if (index !in 0 until state.layoutInfo.totalItemsCount) return@launch
@@ -54,7 +65,5 @@ internal fun LocatePlayingButton(state: LazyListState, songs: List<Song>, curren
             val usableHeight = (state.layoutInfo.viewportSize.height - bottomPx).coerceAtLeast(0)
             state.animateScrollToItem(index, scrollOffset = -usableHeight / 3)
         }
-    }, enabled = enabled && index >= 0, modifier = Modifier.size(48.dp)) {
-        Icon(Icons.Rounded.MyLocation, "定位当前播放")
     }
 }

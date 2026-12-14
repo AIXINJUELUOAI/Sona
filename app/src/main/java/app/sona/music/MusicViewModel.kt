@@ -31,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -65,6 +66,40 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         navigatingBack = true
         currentPage = history.removeLastOrNull() ?: Page.Home
     }
+    internal fun saveNavigation(out: Bundle) {
+        out.putStringArrayList("pages", ArrayList((history + page).map { it.name }))
+        out.putString("listSource", songListSource)
+        out.putString("listTitle", songListTitle)
+        out.putString("query", query)
+        out.putString("searchSource", searchSource.name)
+        out.putBoolean("lyricsVisible", lyricsVisible)
+        out.putLong("sessionVersion", settings.sessionVersion)
+    }
+
+    internal fun restoreNavigation(state: Bundle) {
+        if (page != Page.Home || history.isNotEmpty() || state.getLong("sessionVersion", -1L) != settings.sessionVersion) return
+        val pages = state.getStringArrayList("pages")?.mapNotNull { name -> Page.entries.find { it.name == name } } ?: return
+        val destination = pages.lastOrNull() ?: return
+        lyricsVisible = state.getBoolean("lyricsVisible") && state.getBoolean("playerExpanded")
+        history.addAll(pages.dropLast(1))
+        currentPage = destination
+        if (destination == Page.Search) {
+            searchSource = SearchSource.entries.find { it.name == state.getString("searchSource") } ?: SearchSource.All
+            query = state.getString("query").orEmpty()
+        }
+        if (destination != Page.Songs) return
+        val source = state.getString("listSource").orEmpty()
+        val title = state.getString("listTitle").orEmpty()
+        when {
+            source.startsWith("favorites:") -> openLikedSongs()
+            source.startsWith("playlist:") -> source.substringAfter(':').toLongOrNull()?.let { openList(MusicList(it, title, "")) } ?: back()
+            source == "recent" -> openRecent()
+            source == "local-favorites" || source.startsWith("local-daily:") || source.startsWith("local-collection:") ->
+                openSongs(title, emptyList(), source)
+            else -> back()
+        }
+    }
+
     var detailSong by mutableStateOf<Song?>(null)
     var artistSong by mutableStateOf<Song?>(null)
     var qualityChanging by mutableStateOf(false)
@@ -145,7 +180,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                 val updated = withContext(Dispatchers.IO) { refreshLocalSong(getApplication(), song) }
                 settings.updateSongMetadata(updated)
                 localSongs = localSongs.map { if (it.key == song.key) updated else it }
-                recent = recent.map { if (it.key == song.key) updated else it }
+                localByKey = localByKey + (updated.key to updated)
+                music.localLibrary.invalidate()
+                localIndex = null
                 controller?.let { player ->
                     for (i in 0 until player.mediaItemCount) if (player.getMediaItemAt(i).mediaId == song.key) player.replaceMediaItem(i, updated.mediaItem())
                     syncPlayer()
@@ -160,10 +197,28 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
     var playerExpanded by mutableStateOf(false)
     var deskMode by mutableStateOf(false)
+        private set
+    internal var forcedLandscape by mutableStateOf(false)
+        private set
     var deskLyricsOpen by mutableStateOf(false)
     var lyricsVisible by mutableStateOf(false)
     var queueVisible by mutableStateOf(false)
     var outputVisible by mutableStateOf(false)
+
+    internal fun updateDeskMode(landscape: Boolean) {
+        deskMode = landscape
+        if (!playerExpanded) forcedLandscape = false
+    }
+
+    internal fun openDeskPlayer() {
+        if (playerExpanded) forcedLandscape = true
+    }
+
+    internal fun closeDeskPlayer() {
+        if (forcedLandscape) forcedLandscape = false
+        else playerExpanded = false
+    }
+
     var theme by mutableStateOf(settings.theme)
     var richMotion by mutableStateOf(settings.richMotion)
         private set
@@ -206,8 +261,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var dailyDate by mutableStateOf<LocalDate?>(null)
         private set
-    var recent by mutableStateOf(settings.recentSongs())
-        private set
+    private var historySongs by mutableStateOf(settings.recentSongsState.value)
+    private var localByKey by mutableStateOf(emptyMap<String, Song>())
+    val recent by derivedStateOf { historySongs.mapNotNull { if (it.isLocal) localByKey[it.key] else it } }
     var liked: Set<Long>
         get() = music.favorites.cloud
         private set(value) { music.favorites.replaceCloud(value) }
@@ -223,6 +279,18 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         settings.localSort = sort
         settings.localSortDescending = descending
     }
+    internal var favoriteSort by mutableStateOf(settings.favoriteSort)
+        private set
+    internal var appliedFavoriteSort by mutableStateOf(favoriteSort)
+        private set
+    internal fun sortFavoriteSongs(sort: FavoriteSort) {
+        if (favoriteSort == sort) return
+        val fieldChanged = favoriteSort.field != sort.field
+        favoriteSort = sort
+        settings.favoriteSort = sort
+        refreshFavoriteRows()
+        if (fieldChanged) loadFavoriteTimes()
+    }
     var localPermission by mutableStateOf(canReadLocalMusic(app))
         private set
     var localLoading by mutableStateOf(false)
@@ -237,6 +305,14 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     var recommendations by mutableStateOf(emptyList<Song>())
         private set
     private var localJob: Job? = null
+    private var localIndex: LocalIndex? = null
+    internal var localFolders by mutableStateOf<Map<String, Int>>(emptyMap())
+        private set
+    private var appliedFilter: LocalFilter? = null
+    private var localHomeJob: Job? = null
+    private var recommendationJob: Job? = null
+    private var localDay: LocalDate? = null
+    private var lastLocalCheck = 0L
     var searchSource by mutableStateOf(SearchSource.All)
         private set
     var submittedQuery by mutableStateOf("")
@@ -275,17 +351,29 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     var listLoading by mutableStateOf(false)
         private set
     private var openedList: MusicList? = null
+    private var playlistIds: List<Long>? = null
+    private var playlistOffset = 0
+    internal var playlistTotal by mutableIntStateOf(0)
+        private set
+    internal var pageFailed by mutableStateOf(false)
+        private set
     val songListIsCloudOnly: Boolean get() = openedList != null
     private var favoritesOpen = false
     private var favoriteCloudSongs = emptyList<Song>()
     private var favoriteRowsJob: Job? = null
+    private var favoriteTimesJob: Job? = null
     private var listGeneration = 0
     private var listJob: Job? = null
     private var searchJob: Job? = null
     var error by mutableStateOf<String?>(null)
     var busy by mutableStateOf(false)
         private set
-    var current by mutableStateOf<Song?>(null)
+    private var preview = settings.playerPreview?.takeIf { !it.song.isLocal || localPermission }
+    private var pendingPreviewPlay = false
+    private var queueJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var prefetchKey: String? = null
+    var current by mutableStateOf(preview?.song)
         private set
     var queue by mutableStateOf(emptyList<Song>())
         private set
@@ -303,9 +391,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var connected by mutableStateOf(false)
         private set
-    var position by mutableStateOf(0L)
+    var position by mutableStateOf(preview?.position ?: 0L)
         private set
-    var duration by mutableStateOf(0L)
+    var duration by mutableStateOf(preview?.song?.duration ?: 0L)
         private set
     var shuffled by mutableStateOf(false)
         private set
@@ -353,6 +441,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
+    internal var manualRefresh by mutableStateOf(false)
+        private set
+    private var restoringHome = true
+    private var homeJob: Job? = null
+    private var cacheJob: Job? = null
+    private var homeOwner: Long? = null
     private var lastHomeRefreshAt = 0L
     private var lastHomeRefreshAttemptAt = 0L
     private var radioEntryJob: Job? = null
@@ -374,28 +468,89 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     init {
+        preview?.let {
+            coverShapeKey = it.song.key
+            updateCoverShape()
+        }
         viewModelScope.launch {
-            snapshotFlow { liked to localFavorites }.collect {
-                rebuildRecommendations()
+            music.restoredQueuePresent.collect { present ->
+                if (present == false && preview != null) syncPlayer()
+            }
+        }
+        viewModelScope.launch {
+            snapshotFlow { localFavorites }.collect {
                 rebuildLocalHome()
+                rebuildRecommendations()
+            }
+        }
+        viewModelScope.launch {
+            snapshotFlow { liked to music.favorites.changing }.collect {
+                rebuildRecommendations()
+                if (!busy && !music.favorites.changing) cacheHome()
                 if (favoritesOpen) loadFavoriteSongs(refreshIds = false)
             }
         }
         viewModelScope.launch {
-            settings.recentSongsState.collect { recent = it }
+            snapshotFlow { Triple(music.favorites.localTimes, music.favorites.cloudTimes, music.favorites.cloudOrder) }.collect {
+                if (favoriteSort.field == FavoriteSongSort.FavoritedAt) refreshFavoriteRows()
+            }
+        }
+        viewModelScope.launch {
+            settings.recentSongsState.collect { historySongs = it }
         }
         controllerFuture.addListener({
             runCatching { controllerFuture.get() }.onSuccess {
                 controller = it; it.addListener(listener); connected = true; syncPlayer()
             }.onFailure { android.util.Log.e("SonaPlayback", "Media controller connection failed", it); error = "播放器启动失败，请重新打开 Sona" }
         }, ContextCompat.getMainExecutor(app))
-        refreshLocalMusic()
-        rebuildRecommendations()
-        rebuildLocalHome()
-        refresh()
+        viewModelScope.launch {
+            val version = settings.sessionVersion
+            val cached = withContext(Dispatchers.IO) { settings.readHome(version) }
+            if (version == settings.sessionVersion && cached != null && !busy &&
+                (profile == null || profile?.id == cached.user?.id)) {
+                music.favorites.restoreHome(cached)
+                if (profile?.id == cached.user?.id) {
+                    homeOwner = cached.user?.id
+                    lists = cached.lists
+                    discovery = cached.discovery
+                    daily = cached.daily
+                    dailyDate = cached.date
+                    lastHomeRefreshAt = cached.refreshedAt
+                }
+            }
+            restoringHome = false
+            refreshIfStale()
+            if (localPermission && localIndex == null && profile == null) {
+                val filter = settings.localFilter
+                val cachedLocal = withContext(Dispatchers.IO) { settings.localHomePreview(filter) }
+                if (cachedLocal != null && localPermission && localIndex == null && filter == settings.localFilter) {
+                    localDaily = cachedLocal.daily
+                    localCollections = cachedLocal.collections
+                }
+            }
+        }
+        viewModelScope.launch {
+            snapshotFlow { profile?.id }.collect { account ->
+                if (account != homeOwner) {
+                    homeOwner = account
+                    lists = emptyList(); daily = emptyList(); dailyDate = null
+                    favoriteCloudSongs = emptyList()
+                    lastHomeRefreshAt = 0L
+                    if (favoritesOpen) { loadFavoriteSongs(refreshIds = false); loadFavoriteTimes() }
+                    if (!restoringHome && !busy) startRefresh(manual = false)
+                }
+            }
+        }
     }
     private fun syncPlayer(events: Player.Events? = null) {
         val player = controller ?: return
+        val pending = preview
+        if (pending != null && player.currentMediaItem == null && music.restoredQueuePresent.value != false) return
+        preview = null
+        if (radioActive && player.playlistMetadata.extras?.getString(PlaybackService.QUEUE_SOURCE) == AndroidAutoLibrary.QueueSource) {
+            radioActive = false
+            radioJob?.cancel()
+        }
         playing = player.playWhenReady && player.playbackState != Player.STATE_ENDED
         buffering = player.playbackState == Player.STATE_BUFFERING
         canSkipPrevious = player.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS)
@@ -403,22 +558,33 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             (player.shuffleModeEnabled && player.mediaItemCount > 1 && player.isCommandAvailable(Player.COMMAND_SEEK_TO_MEDIA_ITEM))
         shuffled = player.shuffleModeEnabled
         repeat = player.repeatMode
-        if (events == null || events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_METADATA_CHANGED,
+        if (events == null || events.containsAny(Player.EVENT_TIMELINE_CHANGED,
                 Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_PLAYLIST_METADATA_CHANGED)) {
             val timeline = player.currentTimeline
-            queueMediaIndices = if (timeline.windowCount == player.mediaItemCount) {
-                queueOrder(player.mediaItemCount, timeline.getFirstWindowIndex(shuffled)) {
-                    timeline.getNextWindowIndex(it, Player.REPEAT_MODE_OFF, shuffled)
+            val count = player.mediaItemCount
+            val shuffle = shuffled
+            // The Media3 timeline is immutable; never access the controller off its application looper.
+            val fallback = if (timeline.windowCount == count) null else (0 until count).map(player::getMediaItemAt)
+            queueJob?.cancel()
+            queueJob = viewModelScope.launch {
+                val (indices, tracks) = withContext(Dispatchers.Default) {
+                    val order = if (fallback == null) queueOrder(count, timeline.getFirstWindowIndex(shuffle)) {
+                        timeline.getNextWindowIndex(it, Player.REPEAT_MODE_OFF, shuffle)
+                    } else (0 until count).toList()
+                    val window = androidx.media3.common.Timeline.Window()
+                    order to order.map { songFromItem(fallback?.get(it) ?: timeline.getWindow(it, window).mediaItem) }
                 }
-            } else (0 until player.mediaItemCount).toList()
-            queue = queueMediaIndices.map { songFromItem(player.getMediaItemAt(it)) }
-        }
-        queueIndex = queueMediaIndices.indexOf(player.currentMediaItemIndex)
-        if (radioActive && queue.size - queueIndex <= 2 && radioJob?.isActive != true) appendRadio()
+                queueMediaIndices = indices
+                queue = tracks
+                prefetchKey = null
+                updateQueuePosition(player)
+                prefetchUpcomingCovers()
+            }
+        } else updateQueuePosition(player)
         val next = player.currentMediaItem?.let(::songFromItem)
         position = player.currentPosition.coerceAtLeast(0)
         duration = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: next?.duration ?: 0
-        if (next?.key != current?.key) {
+        if (pending != null || next?.key != current?.key) {
             if (radioActive && next != null) {
                 radioHistory.remove(next.key)
                 radioHistory.addLast(next.key)
@@ -429,7 +595,6 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             lyrics = emptyList(); plainLyrics = ""; lyricsSource = ""; lyricsError = null; lyricsLoading = false
             hasManualLyrics = next?.isLocal == true && settings.lyricFile(next.key).isNotBlank()
             next?.let { song ->
-                recent = settings.recentSongs()
                 loadLyrics(song.id)
             }
         } else current = next
@@ -437,8 +602,18 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             coverShapeKey = next?.key
             updateCoverShape()
         }
-        prefetchUpcomingCovers()
+        if (pending != null) {
+            val resume = pendingPreviewPlay && next?.key == pending.song.key && !player.playWhenReady
+            pendingPreviewPlay = false
+            if (next == null) { playerExpanded = false; lyricsVisible = false }
+            if (resume) togglePlay()
+        }
+        if (queueJob?.isActive != true) prefetchUpcomingCovers()
         updatePositionPolling()
+    }
+    private fun updateQueuePosition(player: Player) {
+        queueIndex = queueMediaIndices.indexOf(player.currentMediaItemIndex)
+        if (radioActive && queue.size - queueIndex <= 2 && radioJob?.isActive != true) appendRadio()
     }
     private var coverShapeKey: String? = null
     private val prefetchedCovers = HashSet<String>()
@@ -468,24 +643,53 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         updateCoverShape()
     }
     private fun prefetchUpcomingCovers() {
-        if (queue.isEmpty()) return
-        val pending = queue.drop(queueIndex + 1).take(10).map { it.cover }
-            .filter { it.isNotBlank() && prefetchedCovers.add(it) }
-        if (pending.isEmpty()) return
-        val app = getApplication<Application>()
-        prefetchArtwork(app, pending)
-        // Warm the palettes for the next few covers so a track change already has its target colours.
-        viewModelScope.launch(Dispatchers.IO) {
-            pending.take(4).forEach { url -> coverPaletteSeed(app, "$url:0", url, 0L) }
+        val song = current ?: return
+        if (queue.isEmpty() || prefetchKey == song.key) return
+        prefetchKey = song.key
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch {
+            // Give the current artwork and player controls priority over speculative network traffic.
+            delay(850)
+            if (current?.key != song.key) return@launch
+            if (prefetchedCovers.size > 256) prefetchedCovers.clear()
+            val pending = queue.asSequence().drop(queueIndex + 1).take(6).map { it.cover }
+                .filter { it.isNotBlank() && prefetchedCovers.add(it) }.toList()
+            if (pending.isEmpty()) return@launch
+            prefetchArtwork(music, pending)
+            withContext(Dispatchers.IO) {
+                pending.take(2).forEach { url -> coverPaletteSeed(music, "$url:0", url, 0L) }
+            }
         }
     }
+
+    private var observedRefresh: Job? = null
+    internal fun audioLibraryChanged() {
+        observedRefresh?.cancel()
+        observedRefresh = viewModelScope.launch {
+            delay(600)
+            localJob?.join()
+            if (uiActive) {
+                lastLocalCheck = -15_000L
+                refreshLocalMusic()
+            }
+        }
+    }
+
     fun forceRefreshLocalMusic() = refreshLocalMusic(force = true)
+
+    internal fun applyLocalFilter(filter: LocalFilter) {
+        if (filter == settings.localFilter) return
+        settings.setFilter(filter)
+        refreshLocalMusic()
+    }
+
     fun refreshLocalMusic(force: Boolean = false) {
         localPermission = canReadLocalMusic(getApplication())
         if (!localPermission) {
-            localJob?.cancel(); localSongs = emptyList(); localLoading = false; localError = null; localRefreshMessage = null
-            rebuildRecommendations()
-            rebuildLocalHome()
+            localJob?.cancel()
+            localIndex = null; localByKey = emptyMap(); localFolders = emptyMap()
+            localSongs = emptyList(); localLoading = false; localError = null; localRefreshMessage = null
+            rebuildRecommendations(); rebuildLocalHome()
             return
         }
         if (localJob?.isActive == true) {
@@ -493,24 +697,47 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         localJob = viewModelScope.launch {
-            localLoading = true; localError = null
-            if (force) localRefreshMessage = null
+            val previous = localByKey
+            val filterChanged = appliedFilter != settings.localFilter
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (!force && !filterChanged && localIndex != null && android.os.Build.VERSION.SDK_INT == 29 &&
+                now - lastLocalCheck < 15_000L && localDay == LocalDate.now()) return@launch
+            localLoading = force || localIndex == null
+            localError = null
+            if (force || filterChanged) localRefreshMessage = null
             try {
-                val previous = localSongs.associateBy { it.key }
-                var failed = 0
-                localSongs = withContext(Dispatchers.IO) {
-                    if (force) failed = rescanLocalFiles(getApplication())
-                    scanLocalMusic(getApplication(), force)
+                val failed = if (force) withContext(Dispatchers.IO) { rescanLocalFiles(music) } else 0
+                val index = music.localLibrary.read(force)
+                lastLocalCheck = now
+                if (!force && index === localIndex && appliedFilter == settings.localFilter) {
+                    if (localDay != LocalDate.now()) { rebuildLocalHome(); rebuildRecommendations() }
+                    return@launch
                 }
-                val localByKey = localSongs.associateBy { it.key }
-                recent = settings.recentSongs().map { if (it.isLocal) localByKey[it.key] ?: it else it }
-                controller?.let { player ->
-                    for (index in 0 until player.mediaItemCount) {
-                        val item = player.getMediaItemAt(index)
-                        val updated = localByKey[item.mediaId] ?: continue
-                        if (songFromItem(item) != updated) player.replaceMediaItem(index, updated.mediaItem())
+                // A filter may be changed while a rescan is running. Publish only the latest selection.
+                do {
+                    val filter = settings.localFilter
+                    val (songs, lookup) = withContext(Dispatchers.Default) {
+                        val visible = index.visible(filter)
+                        visible to visible.associateBy { it.key }
                     }
-                    syncPlayer()
+                    if (filter != settings.localFilter) continue
+                    localIndex = index
+                    appliedFilter = filter
+                    localFolders = index.folders
+                    localSongs = songs
+                    localByKey = lookup
+                    break
+                } while (true)
+                if (force || previous.isNotEmpty()) {
+                    val player = controller
+                    if (player != null) {
+                        for (i in 0 until player.mediaItemCount) {
+                            val item = player.getMediaItemAt(i)
+                            val updated = localByKey[item.mediaId] ?: continue
+                            if ((force || previous[item.mediaId] != updated) && songFromItem(item) != updated)
+                                player.replaceMediaItem(i, updated.mediaItem())
+                        }
+                    }
                 }
                 if (force) {
                     localArtworkRevision++
@@ -521,68 +748,125 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                         if (failed > 0) "（$failed 个文件未重新索引）" else ""
                     current?.takeIf { it.isLocal }?.let { loadLyrics(it.id) }
                 }
-                localFavorites = settings.localFavorites()
-                rebuildRecommendations()
-                rebuildLocalHome()
+                rebuildLocalHome(); rebuildRecommendations()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 localPermission = canReadLocalMusic(getApplication())
-                if (!localPermission) localSongs = emptyList()
+                if (!localPermission) {
+                    localIndex = null; localSongs = emptyList(); localByKey = emptyMap(); localFolders = emptyMap()
+                    rebuildRecommendations(); rebuildLocalHome()
+                }
                 localError = "扫描未完成，请检查音乐权限后重试"
-                rebuildRecommendations()
-                rebuildLocalHome()
             } finally { localLoading = false }
         }
     }
+
     fun isLiked(song: Song): Boolean = if (song.isLocal) song.key in localFavorites else song.id in liked
     private fun rebuildRecommendations() {
-        val localKeys = localSongs.map { it.key }.toSet()
-        val candidates = localSongs + daily + recent.filter { !it.isLocal || it.key in localKeys }
-        recommendations = recommendSongs(candidates, settings.listeningStats(), localFavorites + liked.map(Long::toString))
+        recommendationJob?.cancel()
+        recommendationJob = viewModelScope.launch {
+            delay(120)
+            val local = localSongs
+            val online = daily
+            val history = recent
+            val localLikes = localFavorites
+            val cloudLikes = liked
+            recommendations = withContext(Dispatchers.Default) {
+                recommendSongs(local + online + history, settings.listeningStats(), localLikes + cloudLikes.map(Long::toString))
+            }
+        }
     }
     fun openRecommendations() {
-        recent = settings.recentSongs()
-        rebuildRecommendations()
         openSongs("为你混合推荐", recommendations, "recommendations")
     }
-    // Logged-out home: a daily mix and playlists derived only from the device library.
+
     private fun rebuildLocalHome() {
         refreshFavoriteRows()
-        if (localSongs.isEmpty()) {
-            localDaily = emptyList()
-            localCollections = emptyList()
-            settings.localDailyDate = ""
-            settings.localDailyKeys = emptyList()
+        localHomeJob?.cancel()
+        val songs = localSongs
+        if (songs.isEmpty()) {
+            // A pending permission check or initial scan is not evidence that the saved mix is obsolete.
+            if (localIndex != null || !localPermission) {
+                localDaily = emptyList(); localCollections = emptyList()
+                if (page == Page.Songs && songListSource.startsWith("local-")) songList = emptyList()
+                if (page == Page.Songs && songListSource == "recent") songList = recent
+                if (localIndex != null) {
+                    val filter = settings.localFilter
+                    localHomeJob = viewModelScope.launch(Dispatchers.IO) {
+                        settings.saveLocalHome(filter, LocalHomePreview(emptyList(), emptyList()))
+                    }
+                }
+            }
             return
         }
-        val stats = settings.listeningStats()
-        val now = System.currentTimeMillis()
-        val today = LocalDate.now().toString()
-        val byKey = localSongs.associateBy { it.key }
-        val saved = if (settings.localDailyDate == today) settings.localDailyKeys else emptyList()
-        val restored = saved.mapNotNull(byKey::get)
-        localDaily = if (saved.isNotEmpty() && restored.size == saved.size) restored
-            else buildLocalDaily(localSongs, stats, localFavorites, now).also { mix ->
-                settings.localDailyDate = today
+        val favorites = localFavorites
+        val lookup = localByKey
+        val day = LocalDate.now()
+        localHomeJob = viewModelScope.launch {
+            val (mix, collections) = withContext(Dispatchers.Default) {
+                val stats = settings.listeningStats()
+                val now = System.currentTimeMillis()
+                val saved = if (settings.localDailyDate == day.toString()) settings.localDailyKeys else emptyList()
+                val restored = saved.mapNotNull(lookup::get)
+                val dailyMix = if (saved.isNotEmpty() && restored.size == saved.size) restored
+                    else buildLocalDaily(songs, stats, favorites, now)
+                dailyMix to buildLocalCollections(songs, stats, favorites, now)
+            }
+            localDay = day
+            localDaily = mix
+            localCollections = collections
+            if (page == Page.Songs) {
+                when {
+                    songListSource == "local-favorites" -> songList = songs.filter(::isLiked)
+                    songListSource.startsWith("local-daily:") -> songList = mix
+                    songListSource.startsWith("local-collection:") -> songList = collections
+                        .find { it.key == songListSource.substringAfter(':') }?.songs.orEmpty()
+                    songListSource == "recent" -> songList = recent
+                }
+            }
+            if (settings.localDailyDate != day.toString() || settings.localDailyKeys != mix.map { it.key }) {
+                settings.localDailyDate = day.toString()
                 settings.localDailyKeys = mix.map { it.key }
             }
-        localCollections = buildLocalCollections(localSongs, stats, localFavorites, now)
+            val filter = appliedFilter ?: return@launch
+            withContext(Dispatchers.IO) { settings.saveLocalHome(filter, LocalHomePreview(mix, collections)) }
+        }
     }
     fun openLocalDaily() = openSongs("今日推荐", localDaily, localDailySource)
     fun openLocalCollection(collection: LocalCollection) = openSongs(collection.title, collection.songs, "local-collection:${collection.key}")
     fun openLocalFavorites() = openSongs("本地收藏", localSongs.filter(::isLiked), "local-favorites")
-    fun refreshIfStale() {
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (busy || (lastHomeRefreshAttemptAt != 0L && now - lastHomeRefreshAttemptAt < 60_000L)) return
-        val dayChanged = profile != null && dailyDate != LocalDate.now()
-        if (lastHomeRefreshAt == 0L || dayChanged || now - lastHomeRefreshAt >= 30 * 60_000L) refresh()
+    private fun cacheHome() {
+        if (restoringHome || profile?.id != homeOwner) return
+        val version = settings.sessionVersion
+        val value = HomeCache(profile, liked, lists, discovery, daily, dailyDate, lastHomeRefreshAt)
+        cacheJob?.cancel()
+        cacheJob = viewModelScope.launch(Dispatchers.IO) { settings.saveHome(version, value) }
     }
+
+    fun refreshIfStale() {
+        if (restoringHome || busy) return
+        val elapsed = android.os.SystemClock.elapsedRealtime()
+        if (lastHomeRefreshAttemptAt != 0L && elapsed - lastHomeRefreshAttemptAt < 60_000L) return
+        val dayChanged = profile != null && dailyDate != LocalDate.now()
+        val age = System.currentTimeMillis() - lastHomeRefreshAt
+        if (age !in 0L until 30 * 60_000L || dayChanged) startRefresh(manual = false)
+    }
+
     fun refresh() {
         refreshLocalMusic()
-        if (busy) return
+        startRefresh(manual = true)
+    }
+
+    private fun startRefresh(manual: Boolean, retrySession: Boolean = true) {
+        if (busy) {
+            if (manual) manualRefresh = true
+            return
+        }
         busy = true
+        manualRefresh = manual
         lastHomeRefreshAttemptAt = android.os.SystemClock.elapsedRealtime()
-        viewModelScope.launch {
+        val version = settings.sessionVersion
+        homeJob = viewModelScope.launch {
             val failures = mutableListOf<String>()
             suspend fun attempt(block: suspend () -> Unit) {
                 try { block() }
@@ -590,23 +874,45 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                 catch (e: Exception) { failures += e.message ?: "加载未完成" }
             }
             try {
-                // Each section keeps its last successful data if another request fails.
-                attempt { discovery = withContext(Dispatchers.IO) { api.discovery() }.distinctBy { it.id } }
-                attempt { music.favorites.refresh() }
+                // Preserve each successful section on transient network errors.
+                attempt { music.favorites.refresh(force = manual || !retrySession || lastHomeRefreshAt != 0L) }
+                if (version != settings.sessionVersion) return@launch
                 val user = profile
+                if (homeOwner != user?.id) {
+                    homeOwner = user?.id
+                    lists = emptyList(); daily = emptyList(); dailyDate = null
+                    favoriteCloudSongs = emptyList()
+                }
                 if (user != null) {
-                    attempt { lists = withContext(Dispatchers.IO) { api.lists(user.id) } }
-                    attempt {
-                        daily = withContext(Dispatchers.IO) { api.recommendations() }
-                        dailyDate = LocalDate.now()
+                    if (manual || daily.isEmpty() || dailyDate != LocalDate.now()) attempt {
+                        val songs = withContext(Dispatchers.IO) { api.recommendations() }
+                        if (profile?.id == user.id && version == settings.sessionVersion) {
+                            daily = songs
+                            dailyDate = LocalDate.now()
+                        }
                     }
-                } else { lists = emptyList(); daily = emptyList(); dailyDate = null; liked = emptySet() }
-                if (failures.isEmpty()) lastHomeRefreshAt = android.os.SystemClock.elapsedRealtime()
-                if (failures.isNotEmpty()) error = "部分内容未刷新：${failures.first()}"
-            }
-            finally {
-                rebuildRecommendations(); busy = false
-                if (favoritesOpen) loadFavoriteSongs(refreshIds = false)
+                    attempt {
+                        val items = withContext(Dispatchers.IO) { api.lists(user.id) }
+                        if (profile?.id == user.id && version == settings.sessionVersion) lists = items
+                    }
+                }
+                attempt { discovery = withContext(Dispatchers.IO) { api.discovery().distinctBy { it.id } } }
+                if (version != settings.sessionVersion || user?.id != profile?.id) return@launch
+                if (failures.isEmpty()) lastHomeRefreshAt = System.currentTimeMillis()
+                else if (manualRefresh || (discovery.isEmpty() && daily.isEmpty() && localSongs.isEmpty()))
+                    error = "部分内容未刷新：${failures.first()}"
+                cacheHome()
+            } finally {
+                rebuildRecommendations(); busy = false; manualRefresh = false
+                if (favoritesOpen && version == settings.sessionVersion) {
+                    if (listJob?.isActive != true) loadFavoriteSongs(refreshIds = false)
+                    loadFavoriteTimes()
+                }
+                if (version != settings.sessionVersion && kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    lastHomeRefreshAt = 0L
+                    lastHomeRefreshAttemptAt = 0L
+                    if (retrySession) startRefresh(manual = false, retrySession = false)
+                }
             }
         }
     }
@@ -654,22 +960,52 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun openList(list: MusicList) {
         openSongs(list.name, emptyList(), "playlist:${list.id}")
         openedList = list
+        playlistTotal = list.count
         loadMoreList()
     }
     fun openLikedSongs() {
         openSongs("我喜欢的音乐", localSongs.filter(::isLiked), "favorites:${profile?.id ?: 0}")
         favoritesOpen = true
         loadFavoriteSongs()
+        loadFavoriteTimes()
+    }
+    private fun loadFavoriteTimes() {
+        val user = profile ?: return
+        if (!favoritesOpen || favoriteSort.field != FavoriteSongSort.FavoritedAt || favoriteTimesJob?.isActive == true) return
+        favoriteTimesJob = viewModelScope.launch {
+            try { music.favorites.refreshCloudTimes(user) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Dates are optional; the saved favorites are still usable. */ }
+        }
     }
     private fun refreshFavoriteRows() {
         if (!favoritesOpen) return
         favoriteRowsJob?.cancel()
         val generation = listGeneration
-        val songs = (localSongs.filter(::isLiked) +
-            if (profile != null) favoriteCloudSongs.filter { it.id in liked } else emptyList()).distinctBy { it.key }
+        val local = localSongs
+        val favorites = localFavorites
+        val ids = liked
+        val cloud = if (profile != null) favoriteCloudSongs else emptyList()
+        val originalOrder = music.favorites.cloudOrder
+        val sort = favoriteSort
+        val byTime = sort.field == FavoriteSongSort.FavoritedAt
+        val times = if (byTime) music.favorites.localTimes + music.favorites.cloudTimes else emptyMap()
         favoriteRowsJob = viewModelScope.launch {
-            val ordered = withContext(Dispatchers.Default) { orderLocalSongs(songs, LocalSongSort.Title, false).songs }
-            if (favoritesOpen && generation == listGeneration) songList = ordered
+            val ordered = withContext(Dispatchers.Default) {
+                val songs = local.filter { it.key in favorites } + cloud.filter { it.id in ids }
+                if (byTime && originalOrder.isNotEmpty()) mergeFavoriteTracks(songs, originalOrder, times, sort.descending)
+                else if (byTime) {
+                    val indexed = songs.filterNot { it.isLocal }.associateBy { it.id }
+                    val fallback = ids.mapNotNull(indexed::get)
+                    orderByFavoriteTime((if (sort.descending) fallback else fallback.asReversed()) +
+                        songs.filter { it.isLocal }, times, sort.descending)
+                }
+                else orderLocalSongs(songs, sort.field.metadataSort ?: LocalSongSort.Title, sort.descending).songs
+            }
+            if (favoritesOpen && generation == listGeneration) {
+                songList = ordered
+                appliedFavoriteSort = sort
+            }
         }
     }
     private fun loadFavoriteSongs(refreshIds: Boolean = true) {
@@ -701,32 +1037,49 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    fun loadMoreList() {
+    fun loadMoreList(playAll: Boolean = false) {
         val list = openedList ?: return
         if (listLoading) return
-        val offset = songList.size
+        val offset = playlistOffset
+        val known = playlistIds
+        pageFailed = false
         val generation = listGeneration
         listLoading = true
         listJob = viewModelScope.launch {
             try {
-                val tracks = withContext(Dispatchers.IO) {
-                    api.tracks(list.id, offset)
-                }
+                val ids = known ?: withContext(Dispatchers.IO) { api.playlistIds(list.id) }
                 if (generation != listGeneration) return@launch
-                songList = songList + tracks
-                listHasMore = tracks.size == 100
+                playlistIds = ids
+                playlistTotal = ids.size
+                var start = offset
+                do {
+                    val end = minOf(start + 100, ids.size)
+                    val tracks = withContext(Dispatchers.IO) { api.tracks(ids.subList(start, end)) }
+                    if (generation != listGeneration) return@launch
+                    songList = songList + tracks
+                    start = end
+                    playlistOffset = end
+                    listHasMore = end < ids.size
+                } while (listHasMore && page == Page.Songs && (playAll || songList.isEmpty()))
+                if (playAll && page == Page.Songs && songList.isNotEmpty() && !playerExpanded) {
+                    play(songList, source = songListSource, restartQueue = true, origin = PlaybackOrigin.OutsideList)
+                    playerExpanded = true
+                }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (generation == listGeneration) { error = e.message; listHasMore = true } }
+            catch (e: Exception) {
+                if (generation == listGeneration) { error = e.message; listHasMore = true; pageFailed = true }
+            }
             finally { if (generation == listGeneration) listLoading = false }
         }
     }
     fun openSongs(title: String, songs: List<Song>, source: String = "songs:$title") {
         listGeneration++
-        listJob?.cancel(); favoriteRowsJob?.cancel(); listLoading = false; openedList = null; favoritesOpen = false
+        listJob?.cancel(); favoriteRowsJob?.cancel(); favoriteTimesJob?.cancel()
+        listLoading = false; openedList = null; favoritesOpen = false
+        playlistIds = null; playlistOffset = 0; playlistTotal = 0; pageFailed = false
         songListSource = source; songListTitle = title; songList = songs; listHasMore = false; page = Page.Songs
     }
     fun openRecent() {
-        recent = settings.recentSongs()
         // Keep this visit's row order stable while the underlying history keeps updating.
         openSongs("最近播放", recent, "recent")
     }
@@ -744,7 +1097,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val sameSource = source.isNotEmpty() && source == queueSource
         val sameQueue = radioActive == radio && player.mediaItemCount == songs.size &&
             songs.indices.all { player.getMediaItemAt(it).mediaId == songs[it].key }
-        if (!restartQueue && (sameSource || (sameQueue && (source.isEmpty() || queueSource.isEmpty()))) &&
+        val filteredOut = sameSource && localIndex != null && (0 until player.mediaItemCount).any {
+            val key = player.getMediaItemAt(it).mediaId
+            key.startsWith("content://") && key !in localByKey
+        }
+        if (!restartQueue && !filteredOut && (sameSource || (sameQueue && (source.isEmpty() || queueSource.isEmpty()))) &&
             player.mediaItemCount > 0 && radioActive == radio) {
             if (source.isNotEmpty() && queueSource.isEmpty()) player.playlistMetadata = MediaMetadata.Builder().setExtras(Bundle().apply {
                 putString(PlaybackService.QUEUE_SOURCE, source)
@@ -773,7 +1130,6 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         radioJob?.cancel(); radioActive = radio
-        val localByKey = localSongs.associateBy { it.key }
         player.playlistMetadata = MediaMetadata.Builder().setExtras(Bundle().apply {
             putString(PlaybackService.QUEUE_SOURCE, source)
         }).build()
@@ -783,6 +1139,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         player.prepare(); player.play()
     }
     fun togglePlay() {
+        if (preview != null) { pendingPreviewPlay = !pendingPreviewPlay; return }
         val player = controller ?: return
         if (player.playWhenReady) { player.pause(); return }
         if (current?.isLocal == true && !canReadLocalMusic(getApplication())) {
@@ -811,7 +1168,10 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun seek(ms: Long) { position = ms.coerceIn(0, duration.coerceAtLeast(0)); controller?.seekTo(position) }
     fun selectQueue(index: Int) {
         val mediaIndex = queueMediaIndices.getOrNull(index) ?: return
-        controller?.seekToDefaultPosition(mediaIndex); controller?.play()
+        val player = controller ?: return
+        if (queueJob?.isActive == true || mediaIndex !in 0 until player.mediaItemCount ||
+            player.getMediaItemAt(mediaIndex).mediaId != queue.getOrNull(index)?.key) return
+        player.seekToDefaultPosition(mediaIndex); player.play()
     }
     fun cycleQueueMode() = setPlaybackMode(when {
         shuffled -> PlaybackMode.Sequential
@@ -899,7 +1259,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun openDaily() {
         if (profile == null) { page = Page.Login; return }
         page = Page.Daily
-        if (daily.isEmpty() || dailyDate != LocalDate.now()) refresh()
+        if (daily.isEmpty() || dailyDate != LocalDate.now()) startRefresh(manual = false)
     }
     fun playDaily() {
         if (daily.isNotEmpty()) { play(daily, origin = PlaybackOrigin.OutsideList, source = dailySource, restartQueue = true); playerExpanded = true } else openDaily()
@@ -991,8 +1351,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun stopQrLogin() { qrJob?.cancel() }
     fun logout() {
+        homeJob?.cancel(); cacheJob?.cancel()
         radioActive = false; radioJob?.cancel()
-        listGeneration++; listJob?.cancel(); favoriteRowsJob?.cancel(); listLoading = false
+        listGeneration++; listJob?.cancel(); favoriteRowsJob?.cancel(); favoriteTimesJob?.cancel(); listLoading = false
         favoritesOpen = false; favoriteCloudSongs = emptyList()
         settings.clearSession(); profile = null; lists = emptyList(); daily = emptyList(); dailyDate = null; liked = emptySet()
         android.webkit.CookieManager.getInstance().removeAllCookies(null)

@@ -27,6 +27,17 @@ class LocalMusicLogicTest {
         assertTrue(searchLocalSongs(songs, " ").isEmpty())
     }
 
+    @Test fun favoriteTimeMixesSourcesAndKeepsUndatedSongsLastInEitherDirection() {
+        val undated = Song(1, "A", "Artist")
+        val cloud = Song(2, "B", "Artist")
+        val local = Song(2, "C", "Artist", localUri = "content://local/2")
+        val tied = Song(3, "D", "Artist")
+        val songs = listOf(undated, cloud, local, tied)
+        val times = mapOf(cloud.key to 100L, local.key to 200L, tied.key to 200L)
+        assertEquals(listOf(local, tied, cloud, undated), orderByFavoriteTime(songs, times, descending = true))
+        assertEquals(listOf(cloud, local, tied, undated), orderByFavoriteTime(songs, times, descending = false))
+    }
+
     @Test fun rankingUsesFavoritesSkipsRecencyAndKeepsSourcesDistinct() {
         val favorite = Song(1, "收藏", "A")
         val skipped = Song(2, "跳过", "B")

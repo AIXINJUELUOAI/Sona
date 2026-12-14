@@ -1,6 +1,15 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 package app.sona.music
 
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
@@ -18,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -67,6 +77,37 @@ internal fun SettingsToggle(icon: ImageVector, title: String, checked: Boolean, 
             Text(title, style = MaterialTheme.typography.titleMedium)
         }
         SettingsSwitch(checked, enabled = enabled)
+    }
+}
+
+@RequiresApi(36)
+@Composable
+internal fun LivePlaybackNotificationToggle(settings: MusicSettings) {
+    val context = LocalContext.current
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val promotionSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        settings.updateLivePlaybackNotification(manager.canPostPromotedNotifications() && manager.areNotificationsEnabled())
+    }
+    val enable = {
+        if (manager.canPostPromotedNotifications()) {
+            settings.updateLivePlaybackNotification(true)
+        } else {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            runCatching { promotionSettings.launch(intent) }.onFailure {
+                Toast.makeText(context, "请在系统的 Sona 通知设置中开启实时通知", Toast.LENGTH_LONG).show()
+            }
+        }
+        Unit
+    }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) enable()
+        else Toast.makeText(context, "请允许 Sona 发送通知", Toast.LENGTH_SHORT).show()
+    }
+    SettingsToggle(Icons.Rounded.Notifications, "实时通知显示", settings.livePlaybackNotification) { checked ->
+        if (!checked) settings.updateLivePlaybackNotification(false)
+        else if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) enable()
+        else notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 }
 

@@ -48,6 +48,8 @@ class MusicApplication : Application() {
             }
         }.onFailure { android.util.Log.w("SonaAudioCache", "Expired cache cleanup deferred", it) }
     }
+    internal val localLibrary by lazy { LocalLibrary(this) }
+    internal val restoredQueuePresent = kotlinx.coroutines.flow.MutableStateFlow<Boolean?>(null)
     internal val artistCache by lazy { ArtistCache(this) }
     internal val quality by lazy { PlaybackQuality(this) }
     internal val output by lazy { PlaybackOutput(this) }

@@ -4,6 +4,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,6 +18,57 @@ import javax.crypto.spec.GCMParameterSpec
 
 class MusicSettings(context: Context) {
     private val prefs = context.getSharedPreferences("music", Context.MODE_PRIVATE)
+    private val home = context.getSharedPreferences("home-preview", Context.MODE_PRIVATE)
+    internal val sessionVersion: Long get() = prefs.getLong("session_version", 0L)
+
+    internal fun readHome(version: Long): HomeCache? {
+        if (version != home.getLong("session", -1L)) return null
+        val cached = HomeCache.decode(home.getString("content", null) ?: return null) ?: return null
+        return cached.takeIf { version == sessionVersion && (it.user == null || prefs.contains("session")) }
+    }
+
+    internal fun saveHome(version: Long, data: HomeCache) {
+        val content = data.encode()
+        synchronized(this) {
+            if (version == sessionVersion && (data.user == null || prefs.contains("session"))) {
+                home.edit().putLong("session", version).putString("content", content).apply()
+            }
+        }
+    }
+
+    internal fun localHomePreview(filter: LocalFilter): LocalHomePreview? {
+        val text = home.getString("local", null) ?: return null
+        return LocalHomePreview.decode(text, filter)
+    }
+
+    internal fun saveLocalHome(filter: LocalFilter, preview: LocalHomePreview) {
+        val content = preview.encode(filter)
+        if (localFilter == filter && home.getString("local", null) != content)
+            home.edit().putString("local", content).apply()
+    }
+
+    internal val playerPreview: PlayerPreview?
+        get() = runCatching {
+            val song = parseSong(org.json.JSONObject(prefs.getString("preview_song", null) ?: return null))
+            PlayerPreview(song, prefs.getLong("preview_position", 0L))
+        }.getOrNull()
+
+    internal var bluetoothLyricsEnabled by mutableStateOf(prefs.getBoolean("bluetooth_lyrics", false))
+        private set
+
+    internal fun updateBluetoothLyrics(enabled: Boolean) {
+        prefs.edit().putBoolean("bluetooth_lyrics", enabled).apply()
+        bluetoothLyricsEnabled = enabled
+    }
+
+    internal var livePlaybackNotification by mutableStateOf(prefs.getBoolean("live_playback_notification", false))
+        private set
+
+    internal fun updateLivePlaybackNotification(enabled: Boolean) {
+        prefs.edit().putBoolean("live_playback_notification", enabled).apply()
+        livePlaybackNotification = enabled
+    }
+
     var defaultQuality: String
         get() = prefs.getString("default_quality", "standard") ?: "standard"
         set(value) { prefs.edit().putString("default_quality", value).apply() }
@@ -31,20 +85,39 @@ class MusicSettings(context: Context) {
         set(value) { prefs.edit().putString("lyric_filter_rules", value.encode()).apply() }
     private val recentState = MutableStateFlow(recentSongs())
     internal val recentSongsState = recentState.asStateFlow()
-    internal val listeningHistory = ListeningHistory(context,
-        recentState.value.isNotEmpty() || listeningStats().isNotEmpty())
+    internal val listeningHistory by lazy {
+        ListeningHistory(context, recentState.value.isNotEmpty() || listeningStats().isNotEmpty())
+    }
+    internal var localFilter by mutableStateOf(LocalFilter.decode(prefs.getString("local_filter", null)))
+        private set
+    internal fun setFilter(value: LocalFilter) {
+        home.edit().remove("local").apply()
+        prefs.edit().putString("local_filter", value.encode()).apply()
+        localFilter = value
+    }
     var localSort: LocalSongSort
         get() = LocalSongSort.entries.firstOrNull { it.name == prefs.getString("local_sort", null) } ?: LocalSongSort.Title
         set(value) { prefs.edit().putString("local_sort", value.name).apply() }
     var localSortDescending: Boolean
         get() = prefs.getBoolean("local_sort_descending", false)
         set(value) { prefs.edit().putBoolean("local_sort_descending", value).apply() }
+    internal var favoriteSort: FavoriteSort
+        get() {
+            val field = FavoriteSongSort.entries.firstOrNull { it.name == prefs.getString("favorite_sort", null) }
+                ?: FavoriteSongSort.FavoritedAt
+            return FavoriteSort(field, prefs.getBoolean("favorite_sort_descending", field == FavoriteSongSort.FavoritedAt))
+        }
+        set(value) { prefs.edit().putString("favorite_sort", value.field.name)
+            .putBoolean("favorite_sort_descending", value.descending).apply() }
     internal fun playbackSnapshot(): PlaybackSnapshot? = PlaybackSnapshot.decode(prefs.getString("playback", "").orEmpty())
     // The playback service calls this on its serial I/O executor, including its final save.
     @android.annotation.SuppressLint("ApplySharedPref")
     internal fun savePlayback(snapshot: PlaybackSnapshot?) {
         val edit = prefs.edit()
-        if (snapshot == null) edit.remove("playback") else edit.putString("playback", snapshot.encode())
+        val song = snapshot?.songs?.getOrNull(snapshot.index)
+        if (song == null || snapshot == null) edit.remove("playback").remove("preview_song").remove("preview_position")
+        else edit.putString("playback", snapshot.encode()).putString("preview_song", songJson(song).toString())
+            .putLong("preview_position", snapshot.position)
         if (!edit.commit()) android.util.Log.w("SonaPlayback", "Playback snapshot persistence failed")
     }
     var lyricsTree: String
@@ -112,12 +185,18 @@ class MusicSettings(context: Context) {
         }
         @Synchronized set(value) {
             if (value == cachedCookie) return
-            if (value.isBlank()) { clearSession(); return }
+            if (value.isBlank()) { if (prefs.contains("session")) clearSession(); return }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key())
             val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-            prefs.edit().putString("session", Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
-                Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
+            val edit = prefs.edit().putString("session", Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
+                Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            fun identity(raw: String) = raw.split(';').firstOrNull { it.trim().startsWith("MUSIC_U=") }?.trim()
+            if (identity(value) != identity(cookie)) {
+                edit.putLong("session_version", sessionVersion + 1)
+                home.edit().clear().apply()
+            }
+            edit.apply()
             cachedCookie = value
         }
     private fun key(): SecretKey {
@@ -128,7 +207,11 @@ class MusicSettings(context: Context) {
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()
     }
-    @Synchronized fun clearSession() { cachedCookie = ""; prefs.edit().remove("session").apply() }
+    @Synchronized fun clearSession() {
+        cachedCookie = ""
+        home.edit().clear().apply()
+        prefs.edit().remove("session").putLong("session_version", sessionVersion + 1).apply()
+    }
     fun searches(): List<String> = runCatching {
         val array = JSONArray(prefs.getString("searches", "[]"))
         (0 until array.length()).map { array.getString(it) }
@@ -153,9 +236,18 @@ class MusicSettings(context: Context) {
         recentState.value = songs
     }
     fun localFavorites(): Set<String> = prefs.getStringSet("local_favorites", emptySet()).orEmpty().toSet()
-    fun setLocalFavorite(song: Song, liked: Boolean) {
+    private fun favoriteTimesKey(accountId: Long?) = if (accountId == null) "local_favorite_times" else "cloud_favorite_times:$accountId"
+    internal fun favoriteTimes(accountId: Long? = null): Map<String, Long> = runCatching {
+        val times = org.json.JSONObject(prefs.getString(favoriteTimesKey(accountId), "{}"))
+        times.keys().asSequence().mapNotNull { key -> times.optLong(key).takeIf { it > 0 }?.let { key to it } }.toMap()
+    }.getOrDefault(emptyMap())
+    internal fun setLocalFavorite(song: Song, liked: Boolean, times: Map<String, Long>) {
         val next = if (liked) localFavorites() + song.key else localFavorites() - song.key
-        prefs.edit().putStringSet("local_favorites", next).apply()
+        prefs.edit().putStringSet("local_favorites", next)
+            .putString(favoriteTimesKey(null), org.json.JSONObject(times).toString()).apply()
+    }
+    internal fun setCloudFavoriteTimes(accountId: Long, times: Map<String, Long>) {
+        prefs.edit().putString(favoriteTimesKey(accountId), org.json.JSONObject(times).toString()).apply()
     }
     @Synchronized fun listeningStats(): Map<String, ListeningStats> = runCatching {
         JSONArray(prefs.getString("listening_stats", "[]")).objects().associate {

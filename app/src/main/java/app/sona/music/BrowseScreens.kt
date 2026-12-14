@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -78,7 +79,7 @@ fun HomeScreen(model: MusicViewModel, scroll: LazyListState, carousel: CarouselS
         heroActive = heroActive,
         heroPlaying = heroActive && model.playing,
         heroCover = if (heroActive) model.current?.cover else null,
-        refreshing = model.busy,
+        refreshing = model.manualRefresh,
         scroll = scroll,
         carousel = carousel,
         onRefresh = model::refresh,
@@ -299,7 +300,9 @@ fun SearchScreen(model: MusicViewModel, scroll: LazyListState, preview: Boolean 
     val keyboard = LocalSoftwareKeyboardController.current
     val requester = remember { FocusRequester() }
     val submit = { focus.clearFocus(); keyboard?.hide(); model.search() }
-    LaunchedEffect(preview) { if (!preview && model.results.isEmpty() && model.query.isBlank()) requester.requestFocus() }
+    LaunchedEffect(preview) {
+        if (!preview && !model.playerExpanded && model.results.isEmpty() && model.query.isBlank()) requester.requestFocus()
+    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -448,6 +451,7 @@ fun SongsScreen(model: MusicViewModel, back: () -> Unit, dailyRecommendations: B
     val source = if (dailyRecommendations) model.dailySource else model.songListSource
     val favorites = !dailyRecommendations && source.startsWith("favorites:")
     var searching by rememberSaveable(source) { mutableStateOf(false) }
+    var showOptions by rememberSaveable(source) { mutableStateOf(false) }
     var query by rememberSaveable(source) { mutableStateOf("") }
     val songs = remember(allSongs, query, favorites) {
         if (favorites && query.isNotBlank()) searchLocalSongs(allSongs, query) else allSongs
@@ -458,13 +462,27 @@ fun SongsScreen(model: MusicViewModel, back: () -> Unit, dailyRecommendations: B
     fun closeSearch() { searching = false; query = ""; focus.clearFocus(); keyboard?.hide() }
     BackHandler(searching && model.page == Page.Songs && !model.playerExpanded) { closeSearch() }
     val scroll = key(source) { rememberLazyListState() }
-    LaunchedEffect(source, query) { if (favorites) scroll.scrollToItem(0) }
+    var lastOrder by rememberSaveable(source) { mutableStateOf(model.appliedFavoriteSort.toString() + query) }
+    LaunchedEffect(source, query, model.appliedFavoriteSort) {
+        val order = model.appliedFavoriteSort.toString() + query
+        if (favorites && order != lastOrder) { scroll.scrollToItem(0); lastOrder = order }
+    }
+    val playlist = !dailyRecommendations && source.startsWith("playlist:")
+    if (playlist && model.page == Page.Songs && !model.playerExpanded) {
+        LaunchedEffect(scroll, source) {
+            snapshotFlow {
+                model.listHasMore && !model.listLoading && !model.pageFailed &&
+                    (scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1) >= model.songList.size - 8
+            }.collect { nearEnd -> if (nearEnd) model.loadMoreList() }
+        }
+    }
     val bottomPadding = contentBottomPadding(model.current != null)
+    val locate = if (favorites) rememberLocatePlayingAction(scroll, songs, model.current?.key, bottomInset = bottomPadding) else null
     Column(Modifier.fillMaxSize()) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val showPlayLabel = maxWidth >= 440.dp
             PageHeader(if (dailyRecommendations) "每日推荐" else model.songListTitle,
-                { if (searching) closeSearch() else back() }, subtitle = "共 ${songs.size} 首",
+                { if (searching) closeSearch() else back() }, subtitle = "共 ${if (playlist && model.playlistTotal > 0) model.playlistTotal else songs.size} 首",
                 titleContent = if (favorites) ({
                     Box(Modifier.fillMaxWidth().height(56.dp)) {
                         AnimatedContent(searching, Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd,
@@ -495,14 +513,20 @@ fun SongsScreen(model: MusicViewModel, back: () -> Unit, dailyRecommendations: B
                         }
                     }
                 }) else null) {
-                if (!favorites || !searching) LocatePlayingButton(scroll, songs, model.current?.key,
+                if (!favorites) LocatePlayingButton(scroll, songs, model.current?.key,
                     leadingItems = if (dailyRecommendations) 1 else 0, bottomInset = bottomPadding, alwaysVisible = true)
+                if (favorites && !searching) FilledTonalIconButton(onClick = { showOptions = true }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.Sort, "排序与列表选项")
+                }
                 if (favorites) FilledTonalIconButton(onClick = { if (searching) closeSearch() else searching = true },
                     modifier = Modifier.size(48.dp)) {
                     Icon(if (searching) Icons.Rounded.Close else Icons.Rounded.Search, if (searching) "收起搜索" else "搜索喜欢的音乐")
                 } else Button(onClick = {
-                    model.play(songs, source = source, restartQueue = true, origin = PlaybackOrigin.OutsideList)
-                    model.playerExpanded = true
+                    if (playlist && model.listHasMore) model.loadMoreList(playAll = true)
+                    else {
+                        model.play(songs, source = source, restartQueue = true, origin = PlaybackOrigin.OutsideList)
+                        model.playerExpanded = true
+                    }
                 }, enabled = songs.isNotEmpty() && !loading, shapes = ButtonDefaults.shapes(),
                     modifier = if (showPlayLabel) Modifier.height(48.dp) else Modifier.size(48.dp),
                     contentPadding = PaddingValues(horizontal = if (showPlayLabel) 16.dp else 0.dp)) {
@@ -528,7 +552,7 @@ fun SongsScreen(model: MusicViewModel, back: () -> Unit, dailyRecommendations: B
                 }
             }
             if (loading) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator() } }
-            else if (!dailyRecommendations && model.listHasMore) item { TextButton(onClick = model::loadMoreList, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("加载更多") } }
+            else if (!dailyRecommendations && model.listHasMore && model.pageFailed) item { TextButton(onClick = { model.loadMoreList() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("加载更多") } }
             else if (favorites && query.isNotBlank() && songs.isEmpty()) item {
                 EmptyState("没有找到匹配歌曲", "试试歌曲名、歌手或专辑名", Icons.Rounded.Search)
             }
@@ -537,6 +561,22 @@ fun SongsScreen(model: MusicViewModel, back: () -> Unit, dailyRecommendations: B
                 else if (model.songListTitle == "为你混合推荐") "先读取本地音乐，或搜索并收听网易云歌曲，就能开始推荐。"
                 else if (model.songListTitle == "我喜欢的音乐") "点亮喜欢，歌曲就会出现在这里"
                 else "收藏、播放过的音乐和歌单内容会显示在这里", Icons.Rounded.MusicNote) }
+        }
+    }
+    if (favorites && showOptions && model.page == Page.Songs && !model.playerExpanded) {
+        val sort = model.favoriteSort
+        val directionLabel = if (sort.field == FavoriteSongSort.FavoritedAt) {
+            if (sort.descending) "最新在前" else "最早在前"
+        } else if (sort.descending) "降序" else "升序"
+        SongListOptionsSheet(FavoriteSongSort.entries, sort.field, sort.descending, FavoriteSongSort::label,
+            onDismiss = { showOptions = false },
+            onSelect = { if (it != sort.field) model.sortFavoriteSongs(FavoriteSort(it)) },
+            onDirectionClick = { model.sortFavoriteSongs(sort.copy(descending = !sort.descending)) },
+            directionLabel = directionLabel) {
+            SongListOptionAction(Icons.Rounded.MyLocation, "定位当前播放", enabled = locate != null, weight = 1.25f) {
+                showOptions = false
+                locate?.invoke()
+            }
         }
     }
 }
@@ -624,6 +664,8 @@ fun SettingsDrawer(model: MusicViewModel, drawerState: DrawerState, close: () ->
                 DrawerPreferences(model)
                 SettingsGroup("歌词") {
                     FloatingLyricsEntry(model) { close(); model.page = Page.FloatingLyrics }
+                    SettingsToggle(Icons.Rounded.BluetoothAudio, "蓝牙歌词", model.settings.bluetoothLyricsEnabled,
+                        change = model.settings::updateBluetoothLyrics)
                 }
             }
             }
@@ -652,6 +694,7 @@ private fun DrawerPreferences(model: MusicViewModel) {
     SettingsGroup("播放显示") {
         SettingsToggle(Icons.Rounded.Palette, "播放页跟随系统取色", model.playerSystemColors, change = model::updatePlayerSystemColors)
         SettingsToggle(Icons.Rounded.Subtitles, "封面底部双行歌词", model.coverLyrics, change = model::updateCoverLyrics)
+        if (android.os.Build.VERSION.SDK_INT >= 36) LivePlaybackNotificationToggle(model.settings)
     }
     SettingsGroup("音质") { QualityPreferences(model.settings) }
     when (selector) {

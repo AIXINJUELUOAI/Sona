@@ -9,14 +9,18 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.MediaLibraryService
+import androidx.media3.session.MediaLibraryService.MediaLibrarySession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.CommandButton
 import android.os.Bundle
+import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.runtime.snapshotFlow
+import androidx.car.app.connection.CarConnection
+import androidx.lifecycle.asFlow
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -29,10 +33,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 
 @UnstableApi
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
     companion object {
         const val ANCHOR_SHUFFLE = "app.sona.music.ANCHOR_SHUFFLE"
         const val KEEP_SHUFFLE_ORDER = "app.sona.music.KEEP_SHUFFLE_ORDER"
@@ -40,7 +45,10 @@ class PlaybackService : MediaSessionService() {
         const val TOGGLE_FAVORITE = "app.sona.music.TOGGLE_FAVORITE"
         const val QUEUE_SOURCE = "sona_queue_source"
     }
-    private var session: MediaSession? = null
+    private var session: MediaLibrarySession? = null
+    private var playbackPlayer: ExoPlayer? = null
+    private var bluetoothLyrics: BluetoothLyricsPlayer? = null
+    private var livePlayback: LivePlaybackNotification? = null
     private var lastNetworkPolicy = ""
     private val networkCallback = object : android.net.ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: android.net.Network, capabilities: android.net.NetworkCapabilities) { refreshQualityPolicy() }
@@ -52,7 +60,7 @@ class PlaybackService : MediaSessionService() {
             val policy = quality.preferred(Long.MIN_VALUE)
             if (policy != lastNetworkPolicy) {
                 lastNetworkPolicy = policy
-                session?.player?.let { preloader?.invalidate(it) }
+                playbackPlayer?.let { preloader?.invalidate(it) }
             }
         }
     } }
@@ -84,13 +92,14 @@ class PlaybackService : MediaSessionService() {
             .setSlots(CommandButton.SLOT_OVERFLOW)
             .build())
     }
-    private fun refreshButtons(player: Player? = session?.player) { session?.setMediaButtonPreferences(mediaButtons(player)) }
+    private fun refreshButtons(player: Player? = playbackPlayer) { session?.setMediaButtonPreferences(mediaButtons(player)) }
     private val storage = Executors.newSingleThreadExecutor()
     private var restoring = true
     private var applyingRestore = false
     private var restoreAllowed = true
     private var destroyed = false
     private var lastSnapshot: PlaybackSnapshot? = null
+    private var snapshotTimeline: androidx.media3.common.Timeline? = null
     private var snapshotSaved = false
     private var ticks = 0
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -115,7 +124,7 @@ class PlaybackService : MediaSessionService() {
                 savePlayback()
                 val app = application as MusicApplication
                 val cacheKey = activeSongId?.let(playbackCacheKeys::get)
-                val player = session?.player
+                val player = playbackPlayer
                 val protected = buildSet {
                     player?.currentMediaItem?.mediaId?.toLongOrNull()?.let { add(it) }
                     if (player != null) nextPlaybackIndices(player).forEach { index ->
@@ -132,16 +141,18 @@ class PlaybackService : MediaSessionService() {
     }
     private fun savePlayback() {
         if (restoring || destroyed) return
-        val player = session?.player ?: return
+        val player = playbackPlayer ?: return
         val count = player.mediaItemCount
         val timeline = player.currentTimeline
+        val unchanged = lastSnapshot?.takeIf { snapshotTimeline === timeline && it.songs.size == count }
         val snapshot = if (count == 0) null else PlaybackSnapshot(
-            (0 until count).map { songFromItem(player.getMediaItemAt(it)) },
+            unchanged?.songs ?: (0 until count).map { songFromItem(player.getMediaItemAt(it)) },
             player.currentMediaItemIndex, if (player.playbackState == Player.STATE_ENDED) 0 else player.currentPosition.coerceAtLeast(0),
             player.shuffleModeEnabled, player.repeatMode,
-            if (timeline.windowCount == count) queueOrder(count, timeline.getFirstWindowIndex(true)) {
+            unchanged?.order ?: if (timeline.windowCount == count) queueOrder(count, timeline.getFirstWindowIndex(true)) {
                 timeline.getNextWindowIndex(it, Player.REPEAT_MODE_OFF, true)
             } else (0 until count).toList(), player.playlistMetadata.extras?.getString(QUEUE_SOURCE).orEmpty())
+        snapshotTimeline = timeline
         if (snapshotSaved && snapshot == lastSnapshot) return
         snapshotSaved = true
         lastSnapshot = snapshot
@@ -150,34 +161,48 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun restorePlayback(player: ExoPlayer) {
-        val settings = (application as MusicApplication).settings
-        storage.execute {
-            val snapshot = settings.playbackSnapshot()?.retaining { song ->
-                !song.isLocal || !canReadLocalMusic(this) || runCatching {
-                    contentResolver.openFileDescriptor(android.net.Uri.parse(song.localUri), "r")?.use { true } == true
-                }.getOrDefault(false)
-            }
-            handler.post {
-                if (destroyed) return@post
-                if (restoreAllowed && player.mediaItemCount == 0 && snapshot != null) {
-                    applyingRestore = true
+        val app = application as MusicApplication
+        serviceScope.launch {
+            val (snapshot, items) = withContext(Dispatchers.IO) {
+                val saved = app.settings.playbackSnapshot()
+                val available = if (saved?.songs?.any { it.isLocal } == true && canReadLocalMusic(app)) {
                     try {
-                        player.setMediaItems(snapshot.songs.map { it.mediaItem() }, snapshot.index, snapshot.position)
-                        player.playlistMetadata = MediaMetadata.Builder().setExtras(Bundle().apply {
-                            putString(QUEUE_SOURCE, snapshot.source)
-                        }).build()
-                        player.setShuffleOrder(DefaultShuffleOrder(snapshot.order.toIntArray(), System.nanoTime()))
-                        player.shuffleModeEnabled = snapshot.shuffle
-                        player.repeatMode = if (snapshot.shuffle) Player.REPEAT_MODE_ALL else snapshot.repeat
-                        // Keep STATE_IDLE: reopening Sona restores the position without fetching or playing audio.
-                        player.playWhenReady = false
-                    } finally { applyingRestore = false }
-                }
-                restoring = false
-                savePlayback()
+                        val library = app.localLibrary.read()
+                        library.visible(app.settings.localFilter).associateBy { it.key }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { null } // Do not erase the queue after a transient provider failure.
+                } else null
+                val restored = if (available == null) saved else saved?.retaining { !it.isLocal || it.key in available }
+                val updated = if (available == null) restored else restored?.copy(
+                    songs = restored.songs.map { available[it.key] ?: it })
+                updated to updated?.songs?.map { it.mediaItem() }.orEmpty()
             }
+            if (destroyed) return@launch
+            if (restoreAllowed && player.mediaItemCount == 0 && snapshot != null) {
+                applyingRestore = true
+                try {
+                    player.setMediaItems(items, snapshot.index, snapshot.position)
+                    player.playlistMetadata = MediaMetadata.Builder().setExtras(Bundle().apply {
+                        putString(QUEUE_SOURCE, snapshot.source)
+                    }).build()
+                    player.setShuffleOrder(DefaultShuffleOrder(snapshot.order.toIntArray(), System.nanoTime()))
+                    player.shuffleModeEnabled = snapshot.shuffle
+                    player.repeatMode = if (snapshot.shuffle) Player.REPEAT_MODE_ALL else snapshot.repeat
+                    // Remain idle: the user, not the saved preview, decides whether to play.
+                    player.playWhenReady = false
+                    if (player.currentTimeline.windowCount == items.size) {
+                        snapshotTimeline = player.currentTimeline
+                        lastSnapshot = snapshot
+                    }
+                } finally { applyingRestore = false }
+            }
+            restoring = false
+            app.restoredQueuePresent.value = player.mediaItemCount > 0
+            savePlayback()
+            storage.execute { app.pruneAudioCache(emptySet()) }
         }
     }
+
     private fun recordElapsed() {
         val now = android.os.SystemClock.elapsedRealtime()
         val elapsed = if (tickTime == 0L) 0 else now - tickTime
@@ -195,6 +220,7 @@ class PlaybackService : MediaSessionService() {
     }
     override fun onCreate() {
         super.onCreate()
+        (application as MusicApplication).restoredQueuePresent.value = null
         val api = (application as MusicApplication).api
         val upstream = DefaultDataSource.Factory(this, DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(12_000).setReadTimeoutMs(20_000))
@@ -279,6 +305,7 @@ class PlaybackService : MediaSessionService() {
                 }
             })
         }
+        playbackPlayer = player
         output.attach(player)
         val openApp = android.app.PendingIntent.getActivity(this, 0,
             android.content.Intent(this, MainActivity::class.java)
@@ -286,16 +313,27 @@ class PlaybackService : MediaSessionService() {
                 .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
             android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
-        session = MediaSession.Builder(this, player).setSessionActivity(openApp)
-            .setMediaButtonPreferences(mediaButtons(player))
-            .setCallback(object : MediaSession.Callback {
-                override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
-                    MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+        val app = application as MusicApplication
+        val lyricsPlayer = BluetoothLyricsPlayer(player, app, serviceScope)
+        bluetoothLyrics = lyricsPlayer
+        val carLibrary = object : AndroidAutoLibrary(app, serviceScope) {
+                override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+                    val result = MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                    if (session.isAutoCompanionController(controller)) {
+                        if (!isTrustedAuto(session, controller)) return MediaSession.ConnectionResult.reject()
+                        return result.setAvailableSessionCommands(
+                            MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+                                .remove(SessionCommand.COMMAND_CODE_LIBRARY_SEARCH)
+                                .remove(SessionCommand.COMMAND_CODE_LIBRARY_GET_SEARCH_RESULT).build())
+                            .setMediaButtonPreferences(emptyList()).build()
+                    }
+                    return result
                         .setAvailableSessionCommands(MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                             .add(SessionCommand(ANCHOR_SHUFFLE, Bundle.EMPTY))
                             .add(lyricsCommand)
                             .add(favoriteCommand)
                             .add(SessionCommand(KEEP_SHUFFLE_ORDER, Bundle.EMPTY)).build()).build()
+                }
 
                 override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
                     customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
@@ -345,7 +383,21 @@ class PlaybackService : MediaSessionService() {
                     }
                     return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
-            }).build()
+        }
+        val mediaSession = MediaLibrarySession.Builder(this, lyricsPlayer, carLibrary)
+            .setSessionActivity(openApp).setMediaButtonPreferences(mediaButtons(player)).build()
+        session = mediaSession
+        carLibrary.observeRecent(mediaSession)
+        lyricsPlayer.attachLyrics()
+        serviceScope.launch {
+            CarConnection(app).type.asFlow().collect { type ->
+                lyricsPlayer.useOriginalSessionTitle(type == CarConnection.CONNECTION_TYPE_PROJECTION)
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 36) {
+            livePlayback = LivePlaybackNotification(this, mediaSession, app.settings, lyricsPlayer, serviceScope)
+                .also { it.attach() }
+        }
         (application as MusicApplication).floatingLyrics.attach(player)
         serviceScope.launch {
             val app = application as MusicApplication
@@ -360,20 +412,23 @@ class PlaybackService : MediaSessionService() {
         }
         (application as MusicApplication).quality.policyChanged = ::refreshQualityPolicy
         getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(networkCallback)
-        storage.execute { (application as MusicApplication).pruneAudioCache(emptySet()) }
         restorePlayback(player)
     }
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
     override fun onTaskRemoved(rootIntent: android.content.Intent?) {
         recordElapsed()
         storage.execute { (application as MusicApplication).settings.listeningHistory.flush() }
         savePlayback()
-        if (session?.player?.playWhenReady != true) stopSelf()
+        if (playbackPlayer?.playWhenReady != true) stopSelf()
     }
     override fun onDestroy() {
         (application as MusicApplication).quality.policyChanged = null
         runCatching { getSystemService(android.net.ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }
+        if (Build.VERSION.SDK_INT >= 36) livePlayback?.detach()
+        livePlayback = null
         serviceScope.cancel()
+        bluetoothLyrics?.detachLyrics()
+        bluetoothLyrics = null
         (application as MusicApplication).floatingLyrics.detach()
         recordElapsed()
         storage.execute { (application as MusicApplication).settings.listeningHistory.flush() }
@@ -387,6 +442,7 @@ class PlaybackService : MediaSessionService() {
         (application as MusicApplication).output.detach()
         session?.run { player.release(); release() }
         session = null
+        playbackPlayer = null
         super.onDestroy()
     }
 }

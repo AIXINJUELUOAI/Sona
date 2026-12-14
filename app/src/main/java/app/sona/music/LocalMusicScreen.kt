@@ -23,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -39,18 +40,23 @@ import kotlinx.coroutines.withContext
 fun LocalMusicScreen(model: MusicViewModel, preview: Boolean = false) {
     val context = LocalContext.current
     var requested by rememberSaveable { mutableStateOf(false) }
+    var showFilter by rememberSaveable { mutableStateOf(false) }
     var showOptions by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val source = model.localSongs
     val sort = model.localSort
     val descending = model.localSortDescending
+    var lastSort by rememberSaveable { mutableStateOf(sort.name + descending) }
     val order by produceState<LocalSongOrder?>(null, source, sort, descending) {
         value = withContext(Dispatchers.Default) { orderLocalSongs(source, sort, descending) }
-        listState.scrollToItem(0)
+        if (lastSort != sort.name + descending) {
+            lastSort = sort.name + descending
+            listState.scrollToItem(0)
+        }
     }
     val songs = order?.songs.orEmpty()
     val bottomPadding = contentBottomPadding(model.current != null)
-    val leadingItems = (if (model.localLoading || order == null) 1 else 0) +
+    val leadingItems = (if (model.localLoading && source.isEmpty() || order == null) 1 else 0) +
         (if (model.localRefreshMessage != null) 1 else 0) + (if (model.localError != null) 1 else 0)
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         model.refreshLocalMusic()
@@ -81,14 +87,16 @@ fun LocalMusicScreen(model: MusicViewModel, preview: Boolean = false) {
                     }, modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes()) { Text("在设置中管理音乐权限") }
                 }
             } else {
-                if (model.localLoading || order == null) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator() } }
+                if (model.localLoading && source.isEmpty() || order == null) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { LoadingIndicator() } }
                 model.localRefreshMessage?.let { message -> item {
                     Text(message, Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } }
                 model.localError?.let { message -> item { EmptyState("扫描未完成", message, Icons.Rounded.Refresh, "重试", model::forceRefreshLocalMusic) } }
                 if (songs.isEmpty() && order != null && !model.localLoading && model.localError == null) item {
-                    EmptyState("还没找到本地音乐", "将音频保存到手机的 Music 文件夹，再重新扫描。这里读取系统音乐库中的歌曲。", Icons.Rounded.MusicNote)
+                    if (model.localFolders.isNotEmpty()) EmptyState("没有符合筛选条件的歌曲", "可调整本地音乐筛选", Icons.Rounded.FilterList,
+                        "调整筛选") { if (!preview) showFilter = true }
+                    else EmptyState("还没找到本地音乐", "将音频保存到手机的 Music 文件夹，再重新扫描。这里读取系统音乐库中的歌曲。", Icons.Rounded.MusicNote)
                 }
                 itemsIndexed(songs, key = { _, song -> song.key }) { index, song ->
                     SongRow(song, song.key == model.current?.key, index, songs.size) {
@@ -102,54 +110,81 @@ fun LocalMusicScreen(model: MusicViewModel, preview: Boolean = false) {
             Modifier.fillMaxSize().padding(top = 16.dp, bottom = bottomPadding))
         }
     }
-    if (showOptions && !preview) ModalBottomSheet(onDismissRequest = { showOptions = false },
+    if (showFilter && !preview) LocalFilterSheet(model.settings.localFilter, model.localFolders,
+        dismiss = { showFilter = false }) { filter ->
+        model.applyLocalFilter(filter)
+        showFilter = false
+    }
+    if (showOptions && !preview) SongListOptionsSheet(LocalSongSort.entries, sort, descending, LocalSongSort::label,
+        onDismiss = { showOptions = false }, onSelect = { model.sortLocalSongs(it, descending) },
+        onDirectionClick = { model.sortLocalSongs(sort, !descending) },
+        extra = { SettingsRow(Icons.Rounded.FilterList, "本地音乐筛选") { showOptions = false; showFilter = true } }) {
+        SongListOptionAction(Icons.Rounded.Refresh, if (model.localLoading) "正在扫描…" else "重新扫描",
+            enabled = !model.localLoading) { showOptions = false; model.forceRefreshLocalMusic() }
+    }
+}
+
+@Composable
+internal fun <T> SongListOptionsSheet(options: List<T>, sort: T, descending: Boolean, label: (T) -> String,
+    onDismiss: () -> Unit, onSelect: (T) -> Unit, onDirectionClick: () -> Unit,
+    directionLabel: String = if (descending) "降序" else "升序",
+    extra: (@Composable () -> Unit)? = null, action: @Composable RowScope.() -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    ModalBottomSheet(onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        SheetSystemBars(MaterialTheme.colorScheme.surfaceContainerHigh)
+        containerColor = scheme.surfaceContainerLow, contentColor = scheme.onSurface) {
+        SheetSystemBars(scheme.surfaceContainerLow)
         val arrowRotation by animateFloatAsState(if (descending) 180f else 0f,
-            MaterialTheme.motionScheme.defaultSpatialSpec(), label = "local-sort-direction")
+            MaterialTheme.motionScheme.defaultSpatialSpec(), label = "sort-direction")
         Text("列表选项", Modifier.padding(start = 24.dp, end = 24.dp, bottom = 16.dp),
             style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Column(Modifier.fillMaxWidth().weight(1f, fill = false).scrollViewport(24.dp)
             .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                LocalSongSort.entries.forEachIndexed { index, option ->
+                options.forEachIndexed { index, option ->
                     val isSelected = option == sort
-                    SegmentedListItem(onClick = { model.sortLocalSongs(option, descending) },
+                    SegmentedListItem(onClick = { onSelect(option) },
                         modifier = Modifier.semantics { selected = isSelected; role = Role.RadioButton },
-                        shapes = ListItemDefaults.segmentedShapes(index, LocalSongSort.entries.size)
-                            .copy(shape = segmentedOuterShape(index, LocalSongSort.entries.size)),
+                        shapes = ListItemDefaults.segmentedShapes(index, options.size).copy(shape = segmentedOuterShape(index, options.size)),
                         colors = ListItemDefaults.segmentedColors(
-                            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-                            contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface),
-                        trailingContent = { RadioButton(isSelected, onClick = null) }) {
-                        Text(option.label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium)
+                            containerColor = if (isSelected) scheme.primaryContainer else scheme.surfaceContainerHigh,
+                            contentColor = if (isSelected) scheme.onPrimaryContainer else scheme.onSurface),
+                        trailingContent = {
+                            RadioButton(isSelected, onClick = null, colors = RadioButtonDefaults.colors(
+                                selectedColor = scheme.onPrimaryContainer, unselectedColor = scheme.onSurfaceVariant))
+                        }) {
+                        Text(label(option), fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium)
                     }
                 }
             }
+            extra?.invoke()
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                FilledTonalButton(onClick = { model.sortLocalSongs(sort, !descending) },
+                Button(onClick = onDirectionClick,
                     modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 56.dp),
-                    shapes = ButtonDefaults.shapes(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer)) {
+                    shapes = ButtonDefaults.shapes(), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)) {
                     Icon(Icons.Rounded.ArrowUpward, null, Modifier.size(20.dp).rotate(arrowRotation))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (descending) "降序" else "升序", fontWeight = FontWeight.Bold)
+                    Text(directionLabel, fontWeight = FontWeight.Bold)
                 }
-                FilledTonalButton(onClick = { showOptions = false; model.forceRefreshLocalMusic() }, enabled = !model.localLoading,
-                    modifier = Modifier.weight(2f).fillMaxHeight().heightIn(min = 56.dp),
-                    shapes = ButtonDefaults.shapes(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer)) {
-                    Icon(Icons.Rounded.Refresh, null, Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (model.localLoading) "正在扫描…" else "重新扫描")
-                }
+                action()
             }
         }
+    }
+}
+
+@Composable
+internal fun RowScope.SongListOptionAction(icon: ImageVector, label: String, enabled: Boolean,
+    weight: Float = 2f, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    FilledTonalButton(onClick = onClick, enabled = enabled,
+        modifier = Modifier.weight(weight).fillMaxHeight().heightIn(min = 56.dp),
+        shapes = ButtonDefaults.shapes(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(containerColor = scheme.surfaceContainerHigh,
+            contentColor = scheme.onSurface, disabledContainerColor = scheme.surfaceContainer,
+            disabledContentColor = scheme.onSurface.copy(alpha = .45f))) {
+        Icon(icon, null, Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label)
     }
 }
