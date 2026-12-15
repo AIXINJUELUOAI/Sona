@@ -1,5 +1,6 @@
 package app.sona.music
 
+import android.graphics.Color
 import org.json.JSONObject
 
 internal data class LyricRegion(val x: Float = .1f, val y: Float = .12f,
@@ -26,9 +27,19 @@ internal data class FloatingLyricsConfig(val enabled: Boolean = false, val opaci
     val fixedLines: Int = 1, val fixedLocked: Boolean = false,
     val fontSize: Float = 18f, val showTranslation: Boolean = false,
     val textColor: Int = -1, val translationColor: Int = -1,
+    val danmakuAutoContrast: Boolean = false,
     val appColors: Map<String, Int> = emptyMap(),
     val portrait: LyricRegion = LyricRegion(),
     val landscape: LyricRegion = LyricRegion(height = .28f)) {
+    val usesAutoContrast: Boolean
+        get() = style == FloatingLyricsStyle.Danmaku && danmakuAutoContrast
+
+    fun defaultTextColor(systemDark: Boolean): Int = when {
+        !usesAutoContrast -> textColor
+        systemDark -> Color.WHITE
+        else -> Color.BLACK
+    }
+
     fun bounded() = copy(opacity = opacity.coerceIn(.25f, 1f), rate = rate.coerceIn(.5f, 2f),
         fixedLines = fixedLines.coerceIn(1, 2), fontSize = fontSize.coerceIn(12f, 32f),
         textColor = textColor or 0xff000000.toInt(), translationColor = textColor or 0xff000000.toInt(),
@@ -37,6 +48,7 @@ internal data class FloatingLyricsConfig(val enabled: Boolean = false, val opaci
     fun encode(): String = JSONObject().put("enabled", enabled).put("opacity", opacity).put("rate", rate)
         .put("style", style.name).put("fixedLines", fixedLines).put("fixedLocked", fixedLocked).put("fontSize", fontSize)
         .put("showTranslation", showTranslation).put("textColor", textColor).put("translationColor", translationColor)
+        .put("danmakuAutoContrast", danmakuAutoContrast)
         .put("appColors", JSONObject(appColors))
         .put("portrait", portrait.json()).put("landscape", landscape.json()).toString()
     companion object {
@@ -48,6 +60,7 @@ internal data class FloatingLyricsConfig(val enabled: Boolean = false, val opaci
                 fixedLines = j.optInt("fixedLines", 1), fixedLocked = j.optBoolean("fixedLocked"), fontSize = number("fontSize", 18f),
                 showTranslation = j.optBoolean("showTranslation"), textColor = j.optInt("textColor", -1),
                 translationColor = j.optInt("translationColor", -1),
+                danmakuAutoContrast = j.optBoolean("danmakuAutoContrast", false),
                 appColors = j.optJSONObject("appColors")?.let { colors ->
                     colors.keys().asSequence().mapNotNull { key ->
                         (colors.opt(key) as? Number)?.toInt()?.let { key to it }

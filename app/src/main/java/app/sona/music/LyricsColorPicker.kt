@@ -49,7 +49,7 @@ internal val lyricColorPresets = listOf("白色" to -1, "黑色" to 0xff111111.t
     "青色" to 0xff66d9ef.toInt(), "蓝色" to 0xff82aaff.toInt(), "紫色" to 0xffcba6f7.toInt())
 
 @Composable
-internal fun LyricPresetPalette(color: Int, enabled: Boolean = true, change: (Int) -> Unit) {
+internal fun LyricPresetPalette(color: Int?, enabled: Boolean = true, change: (Int) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         lyricColorPresets.chunked(4).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

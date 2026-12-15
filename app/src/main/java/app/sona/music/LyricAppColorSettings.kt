@@ -9,11 +9,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -28,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,7 +50,20 @@ internal fun LyricColorsScreen(model: MusicViewModel, scroll: ScrollState) {
             .padding(horizontal = 16.dp).padding(bottom = contentBottomPadding(model.current != null)),
             verticalArrangement = Arrangement.spacedBy(24.dp)) {
             SettingsGroup("默认颜色") {
-                LyricPresetPalette(controller.options.textColor, enabled = controller.options.enabled) { controller.update(controller.options.copy(textColor = it)) }
+                val options = controller.options
+                val danmaku = options.style == FloatingLyricsStyle.Danmaku
+                LyricPresetPalette(options.textColor.takeUnless { options.usesAutoContrast }, enabled = options.enabled) { color ->
+                    controller.update(options.copy(textColor = color, danmakuAutoContrast = !danmaku && options.danmakuAutoContrast))
+                }
+                if (danmaku) {
+                    Row(Modifier.fillMaxWidth().selectable(options.usesAutoContrast, enabled = options.enabled,
+                        role = Role.RadioButton, onClick = { controller.update(options.copy(danmakuAutoContrast = true)) })
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        RadioButton(selected = options.usesAutoContrast, enabled = options.enabled, onClick = null)
+                        Text("黑白反色（跟随系统）", style = MaterialTheme.typography.titleMedium)
+                    }
+                }
             }
             SettingsGroup("应用专属颜色") { LyricAppColorSettings(controller) }
         }
@@ -128,7 +144,7 @@ private fun LyricAppColorSettings(controller: FloatingLyricsController) {
         }
     }
     editing?.takeIf { options.enabled }?.let { app ->
-        LyricsColorDialog(app.label, options.appColors[app.packageName] ?: options.textColor, { editing = null }) { color ->
+        LyricsColorDialog(app.label, options.appColors[app.packageName] ?: options.defaultTextColor(isSystemInDarkTheme()), { editing = null }) { color ->
             controller.update(controller.options.copy(appColors = controller.options.appColors + (app.packageName to color)))
         }
     }

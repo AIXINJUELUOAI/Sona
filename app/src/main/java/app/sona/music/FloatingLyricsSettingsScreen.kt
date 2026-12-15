@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -140,7 +141,7 @@ internal fun FloatingLyricsSettingsScreen(model: MusicViewModel, scroll: ScrollS
                     controller.update(controller.options.copy(opacity = it))
                 }
                 SettingsRow(Icons.Rounded.Palette, "歌词颜色",
-                    enabled = options.enabled, trailing = { LyricColorSwatch(options.textColor) }) { model.page = Page.LyricColors }
+                    enabled = options.enabled, trailing = { LyricColorSwatch(options.defaultTextColor(isSystemInDarkTheme())) }) { model.page = Page.LyricColors }
             }
 
             }

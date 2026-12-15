@@ -185,7 +185,8 @@ internal class FloatingLyricsController(private val app: MusicApplication) {
     private fun clearPause() { pausedAt = null; handler.removeCallbacks(pauseTimeout) }
 
     private fun effectiveOptions(): FloatingLyricsConfig {
-        val color = options.appColors[foregroundPackage] ?: options.textColor
+        val systemDark = (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val color = options.appColors[foregroundPackage] ?: options.defaultTextColor(systemDark)
         return options.copy(textColor = color, translationColor = color)
     }
 
